@@ -8,6 +8,7 @@ import androidx.room.PrimaryKey
 import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.domain.MeasurementType
 import com.dtyan.fitdiary.domain.Per100
+import com.dtyan.fitdiary.domain.WorkoutKind
 
 /** Локальный спортсмен. Архивирование сохраняет всю его историю. */
 @Entity(tableName = "athletes")
@@ -46,6 +47,7 @@ data class Workout(
     val note: String? = null,
     @ColumnInfo(defaultValue = "1") val athleteId: Long = 1L,
     val groupSessionId: String? = null,
+    @ColumnInfo(defaultValue = "STRENGTH") val kind: WorkoutKind = WorkoutKind.STRENGTH,
 )
 
 /** Один подход: вес × повторы. setIndex — номер подхода этого упражнения в этой тренировке (с 1). */

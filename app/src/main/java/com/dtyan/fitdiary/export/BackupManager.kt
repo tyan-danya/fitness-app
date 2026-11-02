@@ -16,6 +16,7 @@ import com.dtyan.fitdiary.data.repo.ActivityRepository
 import com.dtyan.fitdiary.domain.ActivityKind
 import com.dtyan.fitdiary.domain.ActivityMetric
 import com.dtyan.fitdiary.domain.ActivityProgression
+import com.dtyan.fitdiary.domain.WorkoutKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -72,9 +73,9 @@ class BackupManager(
         private val MARK_TABLES = setOf(FAVORITES, DISLIKES)
         private val V5_TABLES = V6_TABLES.filterNot { it in setOf("workout_templates", "template_exercises") }.toSet()
         /** Schema this build writes and restores; older portable documents are upgraded to it first. */
-        private const val SCHEMA_VERSION = 9
+        private const val SCHEMA_VERSION = 10
         /** Older schema 5/6 backups, those of app 1.7–1.10 (schema 7) and 1.11–1.12 (schema 8) stay restorable. */
-        private val UPGRADABLE_VERSIONS = setOf(5, 6, 7, 8)
+        private val UPGRADABLE_VERSIONS = setOf(5, 6, 7, 8, 9)
         private val PHOTO_PATH = Regex("exercise_photos/[A-Za-z0-9_-]+\\.jpg")
     }
 
@@ -286,7 +287,8 @@ class BackupManager(
             5 -> V5_TABLES
             6 -> V6_TABLES.toSet()
             7 -> V7_TABLES.toSet()
-            else -> V8_TABLES.toSet()
+            8 -> V8_TABLES.toSet()
+            else -> TABLES.toSet()
         }
         require(tables.keys == expected) { "Неполный набор таблиц старой копии" }
         val upgraded = tables.toMutableMap()
@@ -305,14 +307,27 @@ class BackupManager(
         }
         if (version == 5 || version == 6) ACTIVITY_TABLES.forEach { upgraded[it] = JsonArray(emptyList()) }
         // Favorites appeared in schema 8: an older diary simply has none.
-        if (version != 8) upgraded[FAVORITES] = JsonArray(emptyList())
+        if (version in setOf(5, 6, 7)) upgraded[FAVORITES] = JsonArray(emptyList())
         // Schema 9: «Не нравится» and skipping inside one workout; nothing was skipped before.
-        upgraded[DISLIKES] = JsonArray(emptyList())
-        val plan = upgraded["workout_exercises"] as? JsonArray ?: error("Отсутствует план тренировки")
-        upgraded["workout_exercises"] = JsonArray(plan.map { element ->
+        if (version != 9) {
+            upgraded[DISLIKES] = JsonArray(emptyList())
+            val plan = upgraded["workout_exercises"] as? JsonArray ?: error("Отсутствует план тренировки")
+            upgraded["workout_exercises"] = JsonArray(plan.map { element ->
+                val row = element as? JsonObject ?: error("Некорректная запись плана")
+                require("skippedAt" !in row) { "Некорректная структура старого плана" }
+                JsonObject(row + ("skippedAt" to JsonNull))
+            })
+        }
+        // Earlier exports did not have a session type or an activity link. Never infer either from a timestamp.
+        upgraded["workouts"] = JsonArray(upgraded.getValue("workouts").jsonArray.map { element ->
             val row = element as? JsonObject ?: error("Некорректная запись плана")
-            require("skippedAt" !in row) { "Некорректная структура старого плана" }
-            JsonObject(row + ("skippedAt" to JsonNull))
+            require("kind" !in row) { "Некорректная структура старого занятия" }
+            JsonObject(row + ("kind" to JsonPrimitive(WorkoutKind.STRENGTH.name)))
+        })
+        upgraded["activity_entries"] = JsonArray(upgraded.getValue("activity_entries").jsonArray.map { element ->
+            val row = element as? JsonObject ?: error("Некорректная запись активности")
+            require("workoutId" !in row) { "Некорректная структура старой активности" }
+            JsonObject(row + ("workoutId" to JsonNull))
         })
         return JsonObject(document.toMutableMap().apply {
             put("schemaVersion", JsonPrimitive(SCHEMA_VERSION))
@@ -390,6 +405,7 @@ class BackupManager(
                     row[field]?.takeUnless { it == JsonNull }?.let { require(it.jsonPrimitive.double >= 0) { "Отрицательное значение $field" } }
                 }
                 if (table == "meals") require(row["mealType"]!!.jsonPrimitive.content in setOf("BREAKFAST", "LUNCH", "DINNER", "SNACK")) { "Неизвестный тип приёма" }
+                if (table == "workouts") require(row["kind"]!!.jsonPrimitive.content in WorkoutKind.entries.map { it.name }) { "Неизвестный тип занятия" }
                 row["epochDay"]?.let { require(runCatching { java.time.LocalDate.ofEpochDay(it.jsonPrimitive.long) }.isSuccess) { "Некорректная дата" } }
                 if (table == "athletes") require(row["name"]!!.jsonPrimitive.content.trim().length in 1..40) { "Некорректное имя профиля" }
                 if (table == "workout_templates") require(row["name"]!!.jsonPrimitive.content.trim().length in 1..80) { "Некорректное название программы" }
@@ -460,6 +476,10 @@ class BackupManager(
     }
 
     private fun validateActivities(tables: JsonObject) {
+        val workouts = tables.getValue("workouts").jsonArray.associate { element ->
+            val row = element.jsonObject
+            row.getValue("id").jsonPrimitive.long to row
+        }
         val definitions = tables.getValue("activity_definitions").jsonArray.map { it.jsonObject }
         val keys = mutableSetOf<Pair<Long, String>>()
         val definitionMap = definitions.associateBy { it.getValue("id").jsonPrimitive.long }
@@ -481,6 +501,12 @@ class BackupManager(
             val row = element.jsonObject
             val definition = definitionMap[row.getValue("activityId").jsonPrimitive.long]
             require(definition != null && definition["athleteId"] == row["athleteId"]) { "Активность связана с чужим профилем" }
+            row.optionalPrimitive("workoutId")?.long?.let { workoutId ->
+                val workout = workouts[workoutId]
+                require(workout != null && workout["athleteId"] == row["athleteId"]) { "Активность связана с отсутствующим или чужим занятием" }
+                require(definition["key"]?.jsonPrimitive?.content == "walking" &&
+                    definition["kind"]?.jsonPrimitive?.content == ActivityKind.WALK.name) { "К занятию привязана активность, не являющаяся ходьбой" }
+            }
             val token = row.getValue("clientToken").jsonPrimitive.content
             require(tokens.add(token)) { "Повторяющаяся запись активности" }
             require(row.getValue("timestamp").jsonPrimitive.long >= 0) { "Некорректное время активности" }

@@ -48,6 +48,10 @@ private data class ExportActivityEntry(
     val activityKey: String, val activity: String, val date: String, val recordedAt: String,
     val reps: Int?, val durationSeconds: Long?, val distanceKm: Double?, val steps: Long?,
     val speedKmh: Double?, val inclinePercent: Double?, val note: String?, val isClean: Boolean,
+    val id: Long,
+    val workoutId: Long?,
+    val source: String,
+    val workoutKind: String?,
 )
 
 @Serializable
@@ -76,6 +80,8 @@ private data class ExportWorkout(
     val bodyWeightKg: Double? = null,
     val totalVolumeKg: Double,
     val sets: List<ExportSet>,
+    val id: Long,
+    val kind: String,
 )
 
 @Serializable
@@ -147,6 +153,8 @@ class ExportManager(
             val sets = workoutRepository.getSetsForWorkoutOnce(workout.id)
             val ended = workout.endedAt ?: workout.startedAt
             ExportWorkout(
+                id = workout.id,
+                kind = workout.kind.name,
                 date = isoDate(workout.startedAt),
                 startedAt = iso(workout.startedAt),
                 endedAt = iso(ended),
@@ -185,6 +193,12 @@ class ExportManager(
         }
         val definitions = activityRepository?.getAllDefinitions(athleteId).orEmpty()
         val byId = definitions.associateBy { it.id }
+        val activityEntries = activityRepository?.getAllEntries(athleteId).orEmpty()
+        val linkedWorkouts = activityEntries.mapNotNull { it.workoutId }.distinct().associateWith { id ->
+            requireNotNull(workoutRepository.getWorkoutOnce(id)?.takeIf { it.athleteId == athleteId }) {
+                "Занятие активности не найдено в этом профиле"
+            }
+        }
         val root = ExportRoot(
             exportedAt = iso(now),
             athleteId = athleteId,
@@ -207,11 +221,13 @@ class ExportManager(
                 ExportActivityDefinition(it.key, it.name, it.kind.name, it.goalMetric.name, it.goals,
                     it.instructions, it.weeklyScheduleNote, it.isArchived)
             },
-            activityEntries = activityRepository?.getAllEntries(athleteId).orEmpty().map { entry ->
+            activityEntries = activityEntries.map { entry ->
                 val definition = requireNotNull(byId[entry.activityId]) { "Описание активности не найдено" }
                 ExportActivityEntry(definition.key, definition.name, LocalDate.ofEpochDay(entry.epochDay).toString(),
                     iso(entry.timestamp), entry.reps, entry.durationSeconds, entry.distanceKm, entry.steps,
-                    entry.speedKmh, entry.inclinePercent, entry.note, entry.isClean)
+                    entry.speedKmh, entry.inclinePercent, entry.note, entry.isClean,
+                    entry.id, entry.workoutId, if (entry.workoutId == null) "DAILY_ACTIVITY" else "WORKOUT",
+                    entry.workoutId?.let { linkedWorkouts.getValue(it).kind.name })
             },
         )
         return json.encodeToString(root)
@@ -236,7 +252,7 @@ class ExportManager(
 
     suspend fun buildWorkoutSetsCsv(athleteId: Long = nutritionRepository.currentAthleteId): String {
         val sb = StringBuilder()
-        sb.appendLine(row("date", "start", "end", "duration_min", "exercise", "muscle_group", "set_index", "weight_kg", "reps"))
+        sb.appendLine(row("date", "start", "end", "duration_min", "exercise", "muscle_group", "set_index", "weight_kg", "reps", "workout_id", "workout_kind"))
         for (workout in statsRepository.getAllFinishedWorkoutsOnce(athleteId)) {
             val ended = workout.endedAt ?: workout.startedAt
             val date = isoDate(workout.startedAt)
@@ -249,6 +265,7 @@ class ExportManager(
                         date, start, end, durationMin,
                         s.exerciseName, s.muscleGroup,
                         s.setIndex.toString(), csvNum(s.weightKg), s.reps.toString(),
+                        workout.id.toString(), workout.kind.name,
                     )
                 )
             }
@@ -322,16 +339,25 @@ class ExportManager(
 
     suspend fun buildActivityCsv(athleteId: Long = nutritionRepository.currentAthleteId): String {
         val definitions = activityRepository?.getAllDefinitions(athleteId).orEmpty().associateBy { it.id }
+        val entries = activityRepository?.getAllEntries(athleteId).orEmpty()
+        val linkedWorkouts = entries.mapNotNull { it.workoutId }.distinct().associateWith { id ->
+            requireNotNull(workoutRepository.getWorkoutOnce(id)?.takeIf { it.athleteId == athleteId }) {
+                "Занятие активности не найдено в этом профиле"
+            }
+        }
         return buildString {
             appendLine(row("date", "recorded_at", "activity_key", "activity", "kind", "reps", "duration_seconds",
-                "distance_km", "steps", "speed_kmh", "incline_percent", "clean_technique", "note"))
-            for (entry in activityRepository?.getAllEntries(athleteId).orEmpty()) {
+                "distance_km", "steps", "speed_kmh", "incline_percent", "clean_technique", "note", "entry_id", "workout_id", "workout_kind", "source"))
+            for (entry in entries) {
                 val definition = requireNotNull(definitions[entry.activityId]) { "Описание активности не найдено" }
                 appendLine(row(LocalDate.ofEpochDay(entry.epochDay).toString(), iso(entry.timestamp),
                     definition.key, definition.name, definition.kind.name, entry.reps?.toString().orEmpty(),
                     entry.durationSeconds?.toString().orEmpty(), entry.distanceKm?.let(::csvNum).orEmpty(),
                     entry.steps?.toString().orEmpty(), entry.speedKmh?.let(::csvNum).orEmpty(),
-                    entry.inclinePercent?.let(::csvNum).orEmpty(), if (entry.isClean) "1" else "0", entry.note.orEmpty()))
+                    entry.inclinePercent?.let(::csvNum).orEmpty(), if (entry.isClean) "1" else "0", entry.note.orEmpty(),
+                    entry.id.toString(), entry.workoutId?.toString().orEmpty(),
+                    entry.workoutId?.let { linkedWorkouts.getValue(it).kind.name }.orEmpty(),
+                    if (entry.workoutId == null) "DAILY_ACTIVITY" else "WORKOUT"))
             }
         }
     }

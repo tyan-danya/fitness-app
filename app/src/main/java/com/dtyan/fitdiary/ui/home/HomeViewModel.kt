@@ -12,6 +12,7 @@ import com.dtyan.fitdiary.data.repo.StatsRepository
 import com.dtyan.fitdiary.data.repo.TemplateRepository
 import com.dtyan.fitdiary.domain.DailyPushUpProgress
 import com.dtyan.fitdiary.domain.DailyPushUps
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
 import com.dtyan.fitdiary.domain.Calculations
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +30,7 @@ import java.time.LocalDate
 data class HomeStats(
     val workoutsLast7Days: Int = 0,
     val weeklyStreak: Int = 0,
+    val morningsLast7Days: Int = 0,
 )
 
 class HomeViewModel(
@@ -64,7 +66,7 @@ class HomeViewModel(
 
     val stats: StateFlow<HomeStats> = summaries
         .map { list ->
-            val startTimes = list.map { it.startedAt }
+            val startTimes = list.filter { it.kind == WorkoutKind.STRENGTH }.map { it.startedAt }
             HomeStats(
                 workoutsLast7Days = Calculations.workoutsInLastDays(
                     startTimes = startTimes,
@@ -72,6 +74,8 @@ class HomeViewModel(
                     now = System.currentTimeMillis(),
                 ),
                 weeklyStreak = Calculations.weeklyStreak(startTimes),
+                morningsLast7Days = Calculations.workoutsInLastDays(
+                    list.filter { it.kind == WorkoutKind.MORNING }.map { it.startedAt }, 7, System.currentTimeMillis()),
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeStats())
@@ -90,9 +94,18 @@ class HomeViewModel(
         start(onStarted) { workoutRepository.startWorkout(athleteId = owner) }
     }
 
+    fun startMorningWorkout(onStarted: (Long) -> Unit) {
+        val owner = workoutRepository.currentAthleteId
+        start(onStarted) { workoutRepository.startWorkout(athleteId = owner, kind = WorkoutKind.MORNING) }
+    }
+
     fun startTogether(athleteIds: List<Long>, onStarted: (Long) -> Unit) {
+        startTogether(athleteIds, WorkoutKind.STRENGTH, onStarted)
+    }
+
+    fun startTogether(athleteIds: List<Long>, kind: WorkoutKind, onStarted: (Long) -> Unit) {
         val ids = athleteIds.toList()
-        start(onStarted) { workoutRepository.startGroupWorkout(ids).first().id }
+        start(onStarted) { workoutRepository.startGroupWorkout(ids, kind = kind).first().id }
     }
 
     /** Старт программы дня из плана только для владельца главной. */

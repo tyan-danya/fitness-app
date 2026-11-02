@@ -10,6 +10,7 @@ import com.dtyan.fitdiary.data.repo.ExerciseRepository
 import com.dtyan.fitdiary.data.repo.NutritionRepository
 import com.dtyan.fitdiary.data.repo.StatsRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.launch
@@ -77,6 +78,27 @@ class StatsViewModelTest {
         statsRepository = statsRepo,
         exerciseRepository = exerciseRepo,
     )
+
+    @Test fun finishedKindsAreCountedSeparatelyWhileExerciseHistoryIncludesBoth() = runTest {
+        val e = exercise()
+        finishedWorkout(System.currentTimeMillis() - 2 * day, e, 50.0, 10)
+        val morning = workoutRepo.startWorkout(now = System.currentTimeMillis() - day, kind = WorkoutKind.MORNING)
+        workoutRepo.addSet(morning, e, 20.0, 12)
+        workoutRepo.finishWorkout(morning)
+        val vm = createVm()
+        backgroundScope.launch { vm.workoutCounts.collect {} }
+        backgroundScope.launch { vm.history.collect {} }
+        advanceUntilIdle()
+        assertThat(vm.workoutCounts.value.strengthCount).isEqualTo(1)
+        assertThat(vm.workoutCounts.value.morningCount).isEqualTo(1)
+        assertThat(vm.history.value.map { it.kind }).containsExactly(WorkoutKind.STRENGTH, WorkoutKind.MORNING)
+        assertThat(statsRepo.exerciseHistory(e)).hasSize(2)
+        workoutRepo.setWorkoutKind(morning, WorkoutKind.STRENGTH)
+        advanceUntilIdle()
+        assertThat(vm.workoutCounts.value.strengthCount).isEqualTo(2)
+        assertThat(vm.workoutCounts.value.morningCount).isEqualTo(0)
+        assertThat(statsRepo.exerciseHistory(e)).hasSize(2)
+    }
 
     private suspend fun exercise(name: String = "Жим лёжа", group: String = "Грудь"): Long =
         db.exerciseDao().insert(Exercise(name = name, muscleGroup = group, isCustom = true))

@@ -82,7 +82,9 @@ import com.dtyan.fitdiary.ui.common.StatusPill
 import com.dtyan.fitdiary.ui.common.sectionColors
 import com.dtyan.fitdiary.ui.common.rememberPhotoPicker
 import com.dtyan.fitdiary.ui.theme.fitAccents
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Значение фильтра «показывать все виды оборудования». */
 private const val EQUIPMENT_ALL = "Все"
@@ -129,7 +131,9 @@ fun ExercisePickerScreen(
         scope.launch {
             try {
                 container.workoutRepository.planExercise(workoutId, exerciseId)
-                onExerciseChosen(exerciseId)
+                // Navigation updates lifecycle state, so dispatch explicitly to Android Main
+                // after Room resumes this Compose coroutine from its transaction context.
+                withContext(Dispatchers.Main.immediate) { onExerciseChosen(exerciseId) }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { chooseError = "Не удалось добавить упражнение. Попробуйте ещё раз." }
             finally { choosing = false }

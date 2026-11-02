@@ -4,8 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dtyan.fitdiary.data.db.SetWithExercise
 import com.dtyan.fitdiary.data.db.Workout
+import com.dtyan.fitdiary.data.db.ActivityEntry
+import com.dtyan.fitdiary.data.repo.ActivityRepository
 import com.dtyan.fitdiary.data.repo.ExerciseRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
+import com.dtyan.fitdiary.domain.ActivityKind
+import com.dtyan.fitdiary.ui.activity.ActivityEntryDraft
+import com.dtyan.fitdiary.ui.activity.ActivityViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -33,12 +38,16 @@ class ActiveWorkoutViewModel(
     private val workoutId: Long,
     private val workoutRepository: WorkoutRepository,
     private val exerciseRepository: ExerciseRepository? = null,
+    private val activityRepository: ActivityRepository? = null,
 ) : ViewModel() {
     val workout = workoutRepository.observeWorkout(workoutId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val sets = workoutRepository.observeSetsForWorkout(workoutId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val participants = workoutRepository.observeGroupWorkouts(workoutId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val walking = workout.filterNotNull().map { it.athleteId }.distinctUntilChanged()
+        .flatMapLatest { owner -> activityRepository?.observeWalkingForWorkout(workoutId, owner) ?: flowOf(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     /** Отметки «Не нравится» участника этой тренировки, а не профиля в шапке. */
     private val dislikedIds = workout.filterNotNull().map { it.athleteId }.distinctUntilChanged()
@@ -61,6 +70,31 @@ class ActiveWorkoutViewModel(
     val busy = _busy.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
+
+    fun clearError() { _error.value = null }
+
+    /** The routed workout owns this operation even if the global profile changes during IO. */
+    fun saveWalking(draft: ActivityEntryDraft, original: ActivityEntry?, onSaved: () -> Unit) =
+        act("Не удалось сохранить ходьбу. Попробуйте ещё раз.") {
+            val owner = requireNotNull(workoutRepository.getWorkoutOnce(workoutId)) { "Занятие не найдено" }.athleteId
+            val repository = requireNotNull(activityRepository)
+            val input = ActivityViewModel.parseEntry(draft, ActivityKind.WALK)
+            if (original == null) repository.saveWorkoutWalking(workoutId, input, owner)
+            else {
+                require(original.athleteId == owner && original.workoutId == workoutId && draft.entryId == original.id) {
+                    "Эта запись принадлежит другому занятию"
+                }
+                repository.updateEntry(original.id, input.copy(clientToken = original.clientToken), owner)
+            }
+            onSaved()
+        }
+
+    fun deleteWalking(entry: ActivityEntry, onDeleted: () -> Unit) = act("Не удалось удалить ходьбу. Попробуйте ещё раз.") {
+        val owner = requireNotNull(workoutRepository.getWorkoutOnce(workoutId)) { "Занятие не найдено" }.athleteId
+        require(entry.athleteId == owner && entry.workoutId == workoutId) { "Эта запись принадлежит другому занятию" }
+        requireNotNull(activityRepository).deleteEntry(entry.id, owner)
+        onDeleted()
+    }
 
     fun markComplete(exerciseId: Long, done: Boolean) {
         if (_busy.value) return
@@ -91,6 +125,7 @@ class ActiveWorkoutViewModel(
         viewModelScope.launch {
             try { action() }
             catch (e: CancellationException) { throw e }
+            catch (e: IllegalArgumentException) { _error.value = e.message ?: failure }
             catch (_: Exception) { _error.value = failure }
             finally { _busy.value = false }
         }

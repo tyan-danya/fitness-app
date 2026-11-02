@@ -109,6 +109,20 @@ class ActivityRepository(
     suspend fun getDefinition(id: Long, athleteId: Long = currentAthleteId): ActivityDefinition? = dao.getDefinition(id, athleteId)
     suspend fun getAllDefinitions(athleteId: Long = currentAthleteId): List<ActivityDefinition> = dao.getAllDefinitions(athleteId)
     suspend fun getAllEntries(athleteId: Long = currentAthleteId): List<ActivityEntry> = dao.getAllEntries(athleteId)
+    fun observeWalkingForWorkout(workoutId: Long, athleteId: Long = currentAthleteId): Flow<List<ActivityEntry>> =
+        dao.observeWalkingForWorkout(workoutId, athleteId)
+
+    /** The link comes only from this owner-checked API, never from a generic entry form or import input. */
+    suspend fun saveWorkoutWalking(workoutId: Long, input: ActivityEntryInput, athleteId: Long = currentAthleteId): Long =
+        database.withTransaction {
+            requireNotNull(database.workoutDao().getById(workoutId)?.takeIf { it.athleteId == athleteId }) {
+                "Занятие не найдено в этом профиле"
+            }
+            ensureDefaults(athleteId)
+            val walking = requireNotNull(dao.getDefinitionByKey("walking", athleteId)) { "Ходьба не найдена" }
+            require(walking.kind == ActivityKind.WALK) { "Тип активности «Ходьба» изменён; восстановите тип WALK" }
+            saveEntryWithLink(walking.id, input, athleteId, workoutId)
+        }
 
     /** Idempotent bundle import: never REPLACE the row, as that would break its history and timers. */
     suspend fun upsertDefinition(input: ActivityDefinitionInput, athleteId: Long = currentAthleteId): Long {
@@ -144,15 +158,19 @@ class ActivityRepository(
     }
 
     suspend fun saveEntry(activityId: Long, input: ActivityEntryInput, athleteId: Long = currentAthleteId): Long =
+        saveEntryWithLink(activityId, input, athleteId, null)
+
+    private suspend fun saveEntryWithLink(activityId: Long, input: ActivityEntryInput, athleteId: Long, workoutId: Long?): Long =
         database.withTransaction {
             val definition = requireDefinition(activityId, athleteId)
+            requireWorkoutLink(workoutId, definition, athleteId)
             validateEntry(definition.kind, input)
             val existing = dao.getEntryByToken(input.clientToken)
             if (existing != null) {
                 require(existing.athleteId == athleteId && existing.activityId == activityId) {
                     "Эта запись уже принадлежит другой активности или профилю"
                 }
-                require(existing == input.toEntry(activityId, athleteId, existing.timestamp, existing.id)) {
+                require(existing == input.toEntry(activityId, athleteId, existing.timestamp, existing.id, workoutId)) {
                     "Запись уже сохранена с другими значениями. Откройте её для редактирования."
                 }
                 return@withTransaction existing.id
@@ -165,7 +183,7 @@ class ActivityRepository(
                 // Explicit manual correction is also allowed after reboot; the repository never invents elapsed time.
                 require(input.durationSeconds != null && input.durationSeconds > 0) { "Укажите фактическое время" }
             }
-            val id = dao.insertEntry(input.toEntry(activityId, athleteId, clock.wallTimeMillis()))
+            val id = dao.insertEntry(input.toEntry(activityId, athleteId, clock.wallTimeMillis(), workoutId = workoutId))
             if (timer != null) dao.deleteTimer(activityId, athleteId)
             id
         }
@@ -173,9 +191,10 @@ class ActivityRepository(
     suspend fun updateEntry(id: Long, input: ActivityEntryInput, athleteId: Long = currentAthleteId) = database.withTransaction {
         val entry = requireNotNull(dao.getEntry(id, athleteId)) { "Запись не найдена в этом профиле" }
         val definition = requireDefinition(entry.activityId, athleteId)
+        requireWorkoutLink(entry.workoutId, definition, athleteId)
         val captured = input.copy(clientToken = entry.clientToken)
         validateEntry(definition.kind, captured)
-        dao.updateEntry(captured.toEntry(entry.activityId, athleteId, entry.timestamp, entry.id))
+        dao.updateEntry(captured.toEntry(entry.activityId, athleteId, entry.timestamp, entry.id, entry.workoutId))
     }
 
     suspend fun deleteEntry(id: Long, athleteId: Long = currentAthleteId) = database.withTransaction {
@@ -241,14 +260,20 @@ class ActivityRepository(
     private suspend fun requireDefinition(id: Long, athleteId: Long): ActivityDefinition =
         requireNotNull(dao.getDefinition(id, athleteId)) { "Активность не найдена в этом профиле" }
 
+    private suspend fun requireWorkoutLink(workoutId: Long?, definition: ActivityDefinition, athleteId: Long) {
+        if (workoutId == null) return
+        require(definition.key == "walking" && definition.kind == ActivityKind.WALK) { "К занятию можно привязать только ходьбу" }
+        require(database.workoutDao().getById(workoutId)?.athleteId == athleteId) { "Занятие не найдено в этом профиле" }
+    }
+
     private suspend fun requireAvailableAthlete(athleteId: Long) {
         database.workoutDao().ensureDefaultAthlete()
         require(database.workoutDao().availableAthlete(athleteId) == 1) { "Профиль не найден или скрыт" }
     }
 
-    private fun ActivityEntryInput.toEntry(activityId: Long, athleteId: Long, timestamp: Long, id: Long = 0) =
+    private fun ActivityEntryInput.toEntry(activityId: Long, athleteId: Long, timestamp: Long, id: Long = 0, workoutId: Long? = null) =
         ActivityEntry(id, athleteId, activityId, epochDay, timestamp, reps, durationSeconds, distanceKm, steps,
-            speedKmh, inclinePercent, note?.trim()?.takeIf { it.isNotEmpty() }, isClean, clientToken)
+            speedKmh, inclinePercent, note?.trim()?.takeIf { it.isNotEmpty() }, isClean, clientToken, workoutId)
 
     companion object {
         private val KEY_PATTERN = Regex("[a-z0-9][a-z0-9._-]{0,79}")

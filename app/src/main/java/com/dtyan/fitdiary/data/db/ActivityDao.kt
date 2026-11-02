@@ -14,6 +14,12 @@ interface ActivityDao {
     suspend fun getAllDefinitions(athleteId: Long): List<ActivityDefinition>
     @Query("SELECT * FROM activity_entries WHERE athleteId = :athleteId ORDER BY timestamp, id")
     suspend fun getAllEntries(athleteId: Long): List<ActivityEntry>
+    @Query("""SELECT a.* FROM activity_entries a
+        JOIN workouts w ON w.id = a.workoutId AND w.athleteId = a.athleteId
+        JOIN activity_definitions d ON d.id = a.activityId AND d.athleteId = a.athleteId
+        WHERE a.workoutId = :workoutId AND a.athleteId = :athleteId AND d.`key` = 'walking' AND d.kind = 'WALK'
+        ORDER BY a.timestamp, a.id""")
+    fun observeWalkingForWorkout(workoutId: Long, athleteId: Long): Flow<List<ActivityEntry>>
     @Query("SELECT * FROM activity_definitions WHERE id = :id AND athleteId = :athleteId")
     suspend fun getDefinition(id: Long, athleteId: Long): ActivityDefinition?
     @Query("SELECT * FROM activity_definitions WHERE `key` = :key AND athleteId = :athleteId")

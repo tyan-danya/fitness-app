@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +37,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.data.db.Workout
 import com.dtyan.fitdiary.domain.ExerciseGuides
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.dtyan.fitdiary.ui.common.DetailTopBar
 import com.dtyan.fitdiary.ui.common.DislikedPill
 import com.dtyan.fitdiary.ui.common.ExerciseGuideThumb
@@ -108,10 +110,11 @@ private fun ActiveAthleteWorkout(
 ) {
     val container = LocalContext.current.appContainer
     val vm: ActiveWorkoutViewModel = viewModel(key = "active_workout_${selected.id}") {
-        ActiveWorkoutViewModel(selected.id, container.workoutRepository, container.exerciseRepository)
+        ActiveWorkoutViewModel(selected.id, container.workoutRepository, container.exerciseRepository, container.activityRepository)
     }
     val groups by vm.exerciseGroups.collectAsStateWithLifecycle()
     val sets by vm.sets.collectAsStateWithLifecycle()
+    val walking by vm.walking.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val name = names[selected.athleteId] ?: "Участник"
@@ -119,6 +122,10 @@ private fun ActiveAthleteWorkout(
     var showFinish by rememberSaveable(selected.id) { mutableStateOf(false) }
     var finishAll by rememberSaveable(selected.id) { mutableStateOf(false) }
     var weights by rememberSaveable(selected.id) { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var showWalking by rememberSaveable(selected.id) { mutableStateOf(false) }
+    var editingWalkingId by rememberSaveable(selected.id) { mutableStateOf<Long?>(null) }
+    var deletingWalkingId by rememberSaveable(selected.id) { mutableStateOf<Long?>(null) }
+    val isMorning = selected.kind == WorkoutKind.MORNING
     val active = participants.filter { it.endedAt == null }
     val planned = groups.filter { it.planned }
     val done = planned.count { it.completed }
@@ -128,7 +135,7 @@ private fun ActiveAthleteWorkout(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             DetailTopBar(
-                title = "Тренировка",
+                title = if (isMorning) "Утреннее занятие" else "Тренировка",
                 subtitle = "$name · начало в ${Format.time(selected.startedAt)}",
                 onBack = onBack,
                 backLabel = "На главную",
@@ -145,7 +152,7 @@ private fun ActiveAthleteWorkout(
                 FitButtonRow(Modifier.padding(FitDimens.ScreenPadding), minWidthForRow = 340.dp,
                     first = { m -> FitButton("Добавить упражнение", onAddExercise, m, kind = FitButtonKind.Tonal, icon = Icons.Rounded.Add, enabled = !busy) },
                     second = { m ->
-                        FitButton(if (busy) "Сохраняем…" else "Завершить тренировку", {
+                        FitButton(if (busy) "Сохраняем…" else if (isMorning) "Завершить занятие" else "Завершить тренировку", {
                             weights = emptyMap()
                             finishAll = active.size > 1
                             showFinish = true
@@ -154,11 +161,17 @@ private fun ActiveAthleteWorkout(
             }
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(horizontal = FitDimens.ScreenPadding, vertical = 8.dp),
+        LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("active-workout-list"), contentPadding = PaddingValues(horizontal = FitDimens.ScreenPadding, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(FitDimens.ItemGap)) {
             if (participants.size > 1) item("participants") { ParticipantChips(participants, names, selected.id, !busy, onSelect) }
+            if (isMorning || walking.isNotEmpty()) item("walking") {
+                MorningWalkingCard(walking, name, busy,
+                    onAdd = { vm.clearError(); editingWalkingId = null; showWalking = true },
+                    onEdit = { vm.clearError(); editingWalkingId = it.id; showWalking = true },
+                    onDelete = { vm.clearError(); deletingWalkingId = it.id })
+            }
             item("summary") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!isMorning || sets.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusPill("${sets.size} " + Format.plural(sets.size, "подход", "подхода", "подходов"))
                     StatusPill("Тоннаж ${Format.volume(sets.sumOf { it.weightKg * it.reps })}")
                 }
@@ -185,7 +198,8 @@ private fun ActiveAthleteWorkout(
                 }
             }
             if (groups.isEmpty()) item("empty") {
-                Text("Добавьте первое упражнение. Каждый участник записывает свои веса и повторы.",
+                Text(if (isMorning) "При желании добавьте упражнение из обычного каталога. Веса и повторы сохранятся в вашей истории."
+                    else "Добавьте первое упражнение. Каждый участник записывает свои веса и повторы.",
                     style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 24.dp))
             }
@@ -202,7 +216,7 @@ private fun ActiveAthleteWorkout(
     if (showDelete) AlertDialog(
         onDismissRequest = { if (!busy) showDelete = false },
         title = { Text("Удалить тренировку: $name?") },
-        text = { Text("Эта тренировка, её подходы и связанное взвешивание будут удалены. Тренировки друзей сохранятся.") },
+        text = { Text("Эта тренировка, её подходы, ходьба внутри неё и связанное взвешивание будут удалены. Тренировки друзей и отдельные записи активности сохранятся.") },
         confirmButton = { TextButton(enabled = !busy, onClick = {
             showDelete = false; vm.cancelWorkout(onIndividualClosed)
         }) { Text("Удалить", color = MaterialTheme.colorScheme.error) } },
@@ -217,7 +231,7 @@ private fun ActiveAthleteWorkout(
         }
         AlertDialog(
             onDismissRequest = { if (!busy) showFinish = false },
-            title = { Text("Завершение тренировки") },
+            title = { Text(if (isMorning) "Завершение утреннего занятия" else "Завершение тренировки") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (active.size > 1) {
@@ -244,7 +258,9 @@ private fun ActiveAthleteWorkout(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    if (sets.isEmpty()) Text("У $name нет записанных подходов.", style = MaterialTheme.typography.bodySmall)
+                    if (isMorning && walking.isNotEmpty()) Text("Отрезков ходьбы: ${walking.size}. Силовые подходы необязательны.",
+                        style = MaterialTheme.typography.bodySmall)
+                    else if (sets.isEmpty()) Text("У $name нет записанных подходов.", style = MaterialTheme.typography.bodySmall)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
@@ -258,6 +274,20 @@ private fun ActiveAthleteWorkout(
             dismissButton = { TextButton(enabled = !busy, onClick = { showFinish = false }) { Text("Отмена") } },
         )
     }
+    val walkingOriginal = walking.firstOrNull { it.id == editingWalkingId }
+    if (showWalking && (editingWalkingId == null || walkingOriginal != null)) MorningWalkingDialog(
+        selected.id, Format.epochDayOf(selected.startedAt), walkingOriginal, name, busy, error,
+        onEdit = vm::clearError, onDismiss = { showWalking = false; vm.clearError() },
+        onSave = { vm.saveWalking(it, walkingOriginal) { showWalking = false } })
+    deletingWalkingId?.let { id -> walking.firstOrNull { it.id == id }?.let { entry ->
+        AlertDialog(onDismissRequest = { if (!busy) deletingWalkingId = null }, title = { Text("Удалить отрезок ходьбы?") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Эта запись исчезнет из занятия и дневной активности. Остальные отрезки сохранятся.")
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            } }, confirmButton = { TextButton(enabled = !busy, onClick = {
+                vm.deleteWalking(entry) { deletingWalkingId = null }
+            }) { Text("Удалить") } }, dismissButton = { TextButton(enabled = !busy, onClick = { deletingWalkingId = null }) { Text("Отмена") } })
+    } }
 }
 
 /** «Цель: 3 подхода по 10» — ориентир программы человеческими словами. */

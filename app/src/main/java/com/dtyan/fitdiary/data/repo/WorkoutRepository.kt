@@ -10,6 +10,7 @@ import com.dtyan.fitdiary.data.db.WorkoutSetDao
 import com.dtyan.fitdiary.data.db.WorkoutSummary
 import com.dtyan.fitdiary.data.db.WorkoutPlanEntry
 import com.dtyan.fitdiary.domain.Calculations
+import com.dtyan.fitdiary.domain.WorkoutKind
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,13 +43,20 @@ class WorkoutRepository(
     suspend fun getWorkoutOnce(id: Long): Workout? = workoutDao.getById(id)
     suspend fun getSetsForWorkoutOnce(workoutId: Long): List<SetWithExercise> = setDao.getForWorkoutOnce(workoutId)
 
-    suspend fun startWorkout(now: Long = System.currentTimeMillis(), athleteId: Long = activeAthleteId.value): Long =
-        workoutDao.startForAthlete(athleteId, now).id
+    suspend fun startWorkout(now: Long = System.currentTimeMillis(), athleteId: Long = activeAthleteId.value,
+        kind: WorkoutKind = WorkoutKind.STRENGTH): Long =
+        workoutDao.startForAthlete(athleteId, now, kind = kind).id
 
-    suspend fun startGroupWorkout(athleteIds: List<Long>, now: Long = System.currentTimeMillis()): List<Workout> {
+    suspend fun startGroupWorkout(athleteIds: List<Long>, now: Long = System.currentTimeMillis(),
+        kind: WorkoutKind = WorkoutKind.STRENGTH): List<Workout> {
         val ids = athleteIds.distinct()
         require(ids.isNotEmpty() && ids.all { it > 0 }) { "Выберите участников" }
-        return workoutDao.startGroup(ids, now, UUID.randomUUID().toString())
+        return workoutDao.startGroup(ids, now, UUID.randomUUID().toString(), kind)
+    }
+
+    suspend fun setWorkoutKind(workoutId: Long, kind: WorkoutKind, athleteId: Long = activeAthleteId.value) {
+        require(athleteId > 0) { "Некорректный профиль" }
+        workoutDao.setKindForAthlete(workoutId, kind, athleteId)
     }
 
     suspend fun planExercise(workoutId: Long, exerciseId: Long) = workoutDao.planExercise(workoutId, exerciseId)

@@ -44,6 +44,25 @@ class ExerciseGuidesTest {
         assertThat(ExerciseGuides.resolve("Тяга штанги в наклоне", "Штанга").key).isEqualTo("bent_over_row")
     }
 
+    @Test fun machineRaisesAndSeatedCurlsNeverReuseOtherEquipmentOrPosition() {
+        val machineRaise = ExerciseGuides.resolve("Махи в стороны в тренажёре", "Тренажёр")
+        val seatedCurl = ExerciseGuides.resolve("Сгибание ног сидя", "Тренажёр")
+        assertThat(machineRaise.key).isEqualTo("machine_lateral_raise")
+        assertThat(seatedCurl.key).isEqualTo("seated_leg_curl")
+        assertThat(machineRaise.isGeneric).isFalse()
+        assertThat(seatedCurl.isGeneric).isFalse()
+        assertThat(ExerciseGuides.resolve("Разведение рук в стороны в тренажере").key)
+            .isEqualTo(machineRaise.key)
+        assertThat(ExerciseGuides.resolve("Сгибание ног в тренажёре сидя").key)
+            .isEqualTo(seatedCurl.key)
+        assertThat(ExerciseGuides.resolve("Махи гантелями в стороны", "Гантели").key)
+            .isEqualTo("lateral_raise")
+        assertThat(ExerciseGuides.resolve("Сгибание ног лёжа", "Тренажёр").key)
+            .isEqualTo("lying_leg_curl")
+        assertThat(ExerciseGuides.resolve("Махи в стороны в тренажёре", "Гантели").isGeneric).isTrue()
+        assertThat(ExerciseGuides.resolve("Сгибание ног", "Тренажёр").isGeneric).isTrue()
+    }
+
     @Test fun normalizationAcceptsTypographyButDoesNotEraseVariationWords() {
         val previousLocale = Locale.getDefault()
         try {
@@ -109,8 +128,8 @@ class ExerciseGuidesTest {
     }
 
     @Test fun catalogKeysAndSourceLinksAreSuitableForOfflineArtworkAndExternalLinks() {
-        assertThat(ExerciseGuides.all).hasSize(44)
-        assertThat(ExerciseGuides.all.map { it.key }.distinct()).hasSize(44)
+        assertThat(ExerciseGuides.all).hasSize(46)
+        assertThat(ExerciseGuides.all.map { it.key }.distinct()).hasSize(46)
         ExerciseGuides.all.forEach { guide ->
             assertThat(guide.key.matches(Regex("[a-z][a-z0-9_]*"))).isTrue()
             assertThat(guide.equipmentTitle).isNotEmpty()

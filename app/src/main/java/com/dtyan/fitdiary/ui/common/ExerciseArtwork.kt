@@ -108,6 +108,13 @@ object ExerciseArtwork {
             licenseUrl = "https://creativecommons.org/licenses/by-sa/4.0/",
             caption = "",
         ),
+        "seated_leg_curl" to ExerciseArt(
+            frames = listOf(R.drawable.exercise_seated_leg_curl_1),
+            credit = "Everkinetic; Bryl Lim / Workout Guide · CC BY-SA 4.0",
+            sourceUrl = "https://github.com/bryllim/workout-guide/tree/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/seated-leg-curl",
+            licenseUrl = "https://creativecommons.org/licenses/by-sa/4.0/",
+            caption = "Схема сгибания ног сидя; положение валика и фиксатора бёдер уточняйте по табличке своей модели.",
+        ),
         "machine_calf_raise" to ExerciseArt(
             frames = listOf(R.drawable.exercise_machine_calf_raise_1),
             credit = "Everkinetic; Bryl Lim / Workout Guide · CC BY-SA 4.0",
@@ -135,6 +142,13 @@ object ExerciseArtwork {
             sourceUrl = "https://github.com/bryllim/workout-guide/tree/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/lateral-raise",
             licenseUrl = "https://creativecommons.org/licenses/by-sa/4.0/",
             caption = "",
+        ),
+        "machine_lateral_raise" to ExerciseArt(
+            frames = listOf(R.drawable.exercise_machine_lateral_raise_2),
+            credit = "Bryl Lim / Workout Guide · CC BY-SA 4.0",
+            sourceUrl = "https://github.com/bryllim/workout-guide/tree/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/machine-lateral-raise",
+            licenseUrl = "https://creativecommons.org/licenses/by-sa/4.0/",
+            caption = "Пример разведения рук в тренажёре с боковыми рычагами; настройка опор зависит от модели.",
         ),
         "barbell_curl" to ExerciseArt(
             frames = listOf(R.drawable.exercise_barbell_curl_1),

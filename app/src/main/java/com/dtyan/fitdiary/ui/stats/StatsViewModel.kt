@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.dtyan.fitdiary.data.db.Exercise
 import com.dtyan.fitdiary.data.db.ExerciseSetPoint
 import com.dtyan.fitdiary.data.db.WorkoutSummary
+import com.dtyan.fitdiary.data.db.WorkoutCounts
 import com.dtyan.fitdiary.data.repo.ExerciseRepository
 import com.dtyan.fitdiary.data.repo.NutritionRepository
 import com.dtyan.fitdiary.data.repo.StatsRepository
@@ -148,4 +149,7 @@ class StatsViewModel(
 
     val history: StateFlow<List<WorkoutSummary>> = workoutRepository.observeFinishedSummaries()
         .stateIn(viewModelScope, started, emptyList())
+
+    val workoutCounts: StateFlow<WorkoutCounts> = statsRepository.observeWorkoutCounts()
+        .stateIn(viewModelScope, started, WorkoutCounts())
 }

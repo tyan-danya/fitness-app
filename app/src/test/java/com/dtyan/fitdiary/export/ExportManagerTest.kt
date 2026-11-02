@@ -16,6 +16,7 @@ import com.dtyan.fitdiary.data.repo.ActivityDefinitionInput
 import com.dtyan.fitdiary.data.repo.ActivityEntryInput
 import com.dtyan.fitdiary.data.db.Athlete
 import com.dtyan.fitdiary.domain.ActivityKind
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -194,7 +195,7 @@ class ExportManagerTest {
         val lines = manager.buildWorkoutSetsCsv().trimEnd('\n').split("\n")
 
         assertThat(lines[0])
-            .isEqualTo("date;start;end;duration_min;exercise;muscle_group;set_index;weight_kg;reps")
+            .isEqualTo("date;start;end;duration_min;exercise;muscle_group;set_index;weight_kg;reps;workout_id;workout_kind")
         assertThat(lines).hasSize(4) // заголовок + 3 подхода
 
         // Обычная строка (без кавычек) — можно разбирать по «;».
@@ -210,7 +211,7 @@ class ExportManagerTest {
 
         // Поле с ; и " — обёрнуто в кавычки, внутренние кавычки удвоены.
         assertThat(lines[3]).contains("\"Тяга \"\"верхнего\"\"; блока\"")
-        assertThat(lines[3]).endsWith(";Спина;1;45;12") // группа;индекс;вес(без хвостовых нулей);повторы
+        assertThat(lines[3]).endsWith(";Спина;1;45;12;1;STRENGTH") // Existing columns followed by explicit session identity/type.
     }
 
     @Test
@@ -261,6 +262,41 @@ class ExportManagerTest {
     }
 
     // ---------- Замеры ----------
+
+    @Test fun exportsLinkedCardioOnceWithSessionKindAndExplicitSourceIncludingActiveSession() = runTest {
+        db.athleteDao().insert(Athlete(1, "A")); db.athleteDao().insert(Athlete(2, "B"))
+        val morning = workoutRepo.startWorkout(now = t0, athleteId = 1, kind = WorkoutKind.MORNING)
+        val exercise = db.exerciseDao().insert(Exercise(name = "Press", muscleGroup = "Chest"))
+        workoutRepo.addSet(morning, exercise, 20.0, 10, now = t0 + min)
+        val input = ActivityEntryInput(20000, durationSeconds = 1200, distanceKm = 2.0, clientToken = "morning-walk")
+        val first = activityRepo.saveWorkoutWalking(morning, input, 1)
+        workoutRepo.finishWorkout(morning, now = t0 + 30 * min)
+        val walking = activityRepo.getAllDefinitions(1).single { it.key == "walking" }.id
+        activityRepo.saveEntry(walking, input.copy(clientToken = "daily-walk", distanceKm = 0.5, durationSeconds = 300), 1)
+        val active = workoutRepo.startWorkout(now = t0 + 60 * min, kind = WorkoutKind.STRENGTH)
+        val activeEntry = activityRepo.saveWorkoutWalking(active, input.copy(clientToken = "active-walk", distanceKm = 1.0, durationSeconds = 600), 1)
+        val friend = workoutRepo.startWorkout(now = t0, athleteId = 2, kind = WorkoutKind.MORNING)
+        activityRepo.saveWorkoutWalking(friend, input.copy(clientToken = "foreign-walk", distanceKm = 9.0), 2)
+        val root = Json.parseToJsonElement(manager.buildJsonString(athleteId = 1)).jsonObject
+        val session = root["workouts"]!!.jsonArray.single().jsonObject
+        assertThat(session["id"]!!.jsonPrimitive.long).isEqualTo(morning)
+        assertThat(session["kind"]!!.jsonPrimitive.content).isEqualTo("MORNING")
+        assertThat(session["totalVolumeKg"]!!.jsonPrimitive.double).isEqualTo(200.0)
+        val records = root["activityEntries"]!!.jsonArray.map { it.jsonObject }
+        assertThat(records).hasSize(3)
+        assertThat(records.sumOf { it["distanceKm"]!!.jsonPrimitive.double }).isEqualTo(3.5)
+        val linked = records.single { it["id"]!!.jsonPrimitive.long == first }
+        assertThat(linked["workoutId"]!!.jsonPrimitive.long).isEqualTo(morning)
+        assertThat(linked["workoutKind"]!!.jsonPrimitive.content).isEqualTo("MORNING")
+        assertThat(linked["source"]!!.jsonPrimitive.content).isEqualTo("WORKOUT")
+        assertThat(records.count { it["source"]!!.jsonPrimitive.content == "DAILY_ACTIVITY" }).isEqualTo(1)
+        assertThat(records.single { it["id"]!!.jsonPrimitive.long == activeEntry }["workoutKind"]!!.jsonPrimitive.content).isEqualTo("STRENGTH")
+        val csv = manager.buildActivityCsv(1).trim().lines()
+        assertThat(csv).hasSize(4)
+        assertThat(csv.first()).endsWith(";entry_id;workout_id;workout_kind;source")
+        assertThat(csv.count { it.endsWith(";MORNING;WORKOUT") }).isEqualTo(1)
+        assertThat(manager.buildWorkoutSetsCsv(1)).contains(";$morning;MORNING")
+    }
 
     @Test fun exportsDailyActivityWithExplicitUnitsAndOwnerIncludingArchivedDescriptions() = runTest {
         db.athleteDao().insert(Athlete(1, "A")); db.athleteDao().insert(Athlete(2, "B"))

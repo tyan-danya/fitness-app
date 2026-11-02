@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +74,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.data.db.Workout
 import com.dtyan.fitdiary.data.db.WorkoutTemplate
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.dtyan.fitdiary.data.repo.PlanBundleRepository
 import com.dtyan.fitdiary.ui.common.ActionTile
 import com.dtyan.fitdiary.ui.common.EmptyState
@@ -145,7 +147,7 @@ fun HomeScreen(
     }
     val currentGroup by groupFlow.collectAsStateWithLifecycle(emptyList())
     val compactStats = LocalDensity.current.fontScale > 1.2f || LocalConfiguration.current.screenWidthDp < 360
-    val lastWorkout = summaries.firstOrNull()
+    val lastWorkout = summaries.firstOrNull { it.kind == WorkoutKind.STRENGTH }
 
     fun chooseParticipants() {
         if (profiles.size < 2) { chrome.openAccount(); return }
@@ -162,7 +164,7 @@ fun HomeScreen(
         topBar = { TabHeader(title = greeting(), subtitle = Format.dateWithDayOfWeek(LocalDate.now())) },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding).testTag("home-list"),
             contentPadding = PaddingValues(start = FitDimens.ScreenPadding, end = FitDimens.ScreenPadding, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(FitDimens.ItemGap),
         ) {
@@ -172,6 +174,9 @@ fun HomeScreen(
                 val current = activeWorkout
                 if (current == null) {
                     StartWorkoutHeroCard(starting = starting, onStart = { if (!starting) vm.startWorkout(onOpenWorkout) })
+                    FitButton("Утреннее занятие", { vm.startMorningWorkout(onOpenWorkout) },
+                        Modifier.fillMaxWidth().padding(top = 10.dp), kind = FitButtonKind.Outlined,
+                        icon = Icons.Rounded.WbTwilight, enabled = !starting)
                 } else {
                     ActiveWorkoutHeroCard(workout = current, participants = currentGroup.count { it.endedAt == null },
                         onContinue = { onOpenWorkout(current.id) })
@@ -229,7 +234,10 @@ fun HomeScreen(
                         Format.plural(stats.weeklyStreak, "неделя подряд", "недели подряд", "недель подряд"), Modifier.weight(1f),
                         onClick = onOpenStats, onClickLabel = "Открыть статистику")
                     StatChip(Icons.Rounded.FitnessCenter, fitAccents.workout, "${stats.workoutsLast7Days}",
-                        "за 7 дней", Modifier.weight(1f), onClick = onOpenStats, onClickLabel = "Открыть историю тренировок")
+                        "силовых за 7 дней", Modifier.weight(1f), onClick = onOpenStats, onClickLabel = "Открыть историю тренировок")
+                    if (stats.morningsLast7Days > 0) StatChip(Icons.Rounded.WbTwilight, fitAccents.workout,
+                        "${stats.morningsLast7Days}", "утренних за 7 дней", Modifier.weight(1f),
+                        onClick = onOpenStats, onClickLabel = "Открыть историю утренних занятий")
                     StatChip(Icons.Rounded.MonitorWeight, fitAccents.measure,
                         latestWeight?.let { Format.weight(it.weightKg) } ?: "—", "вес, кг", Modifier.weight(1f),
                         onClick = onOpenBody, onClickLabel = "Открыть вес")
@@ -295,7 +303,7 @@ fun HomeScreen(
             val done: (Long) -> Unit = { choosingParticipants = false; onOpenWorkout(it) }
             val source = repeatSource
             val ids = chosenIds.sortedBy { if (it == activeId) 0 else 1 }
-            if (source == null) vm.startTogether(ids, done)
+            if (source == null) vm.startTogether(ids, activeWorkout?.kind ?: WorkoutKind.STRENGTH, done)
             else vm.repeatWorkout(source, ids, done)
         }) { Text(if (starting) "Готовим…" else "Начать") } },
         dismissButton = { TextButton(enabled = !starting, onClick = { choosingParticipants = false }) { Text("Отмена") } },
@@ -411,7 +419,8 @@ private fun ActiveWorkoutHeroCard(workout: Workout, participants: Int, onContinu
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.size(10.dp).clip(CircleShape).background(Color.White.copy(alpha = pulse)))
-                    Text("Продолжить тренировку", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    Text(if (workout.kind == WorkoutKind.MORNING) "Продолжить утреннее занятие" else "Продолжить тренировку",
+                        style = MaterialTheme.typography.titleMedium, color = Color.White)
                 }
                 Text(
                     text = "Начало: ${Format.dateShort(Format.local(workout.startedAt).toLocalDate())}, ${Format.time(workout.startedAt)}" +

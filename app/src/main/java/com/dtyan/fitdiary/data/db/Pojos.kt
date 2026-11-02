@@ -2,6 +2,7 @@ package com.dtyan.fitdiary.data.db
 
 import androidx.room.Embedded
 import androidx.room.Ignore
+import com.dtyan.fitdiary.domain.WorkoutKind
 
 /** Подход вместе с названием упражнения — для списков и экспорта. */
 data class SetWithExercise(
@@ -26,7 +27,13 @@ data class WorkoutSummary(
     val setCount: Int,
     val exerciseCount: Int,
     val totalVolume: Double,
+    val kind: WorkoutKind = WorkoutKind.STRENGTH,
+    val walkingCount: Int = 0,
+    val walkingDistanceKm: Double = 0.0,
+    val walkingSeconds: Long = 0L,
 )
+
+data class WorkoutCounts(val strengthCount: Int = 0, val morningCount: Int = 0)
 
 /** Точка истории упражнения: один подход в завершённой тренировке. */
 data class ExerciseSetPoint(
@@ -54,6 +61,7 @@ data class DayNutritionTotal(
 data class WorkoutVolumePoint(
     val startedAt: Long,
     val volume: Double,
+    val kind: WorkoutKind = WorkoutKind.STRENGTH,
 )
 
 data class TemplateExerciseInfo(

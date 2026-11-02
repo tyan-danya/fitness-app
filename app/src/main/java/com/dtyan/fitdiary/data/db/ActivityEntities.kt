@@ -36,11 +36,13 @@ data class ActivityDefinition(
 @Entity(
     tableName = "activity_entries",
     foreignKeys = [ForeignKey(entity = ActivityDefinition::class,
-        parentColumns = ["id", "athleteId"], childColumns = ["activityId", "athleteId"], onDelete = ForeignKey.CASCADE)],
+        parentColumns = ["id", "athleteId"], childColumns = ["activityId", "athleteId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = Workout::class, parentColumns = ["id"], childColumns = ["workoutId"], onDelete = ForeignKey.CASCADE)],
     indices = [
         Index(value = ["activityId", "athleteId"]),
         Index(value = ["athleteId", "epochDay"]),
         Index(value = ["clientToken"], unique = true),
+        Index("workoutId"),
     ],
 )
 data class ActivityEntry(
@@ -58,6 +60,8 @@ data class ActivityEntry(
     val note: String? = null,
     @ColumnInfo(defaultValue = "1") val isClean: Boolean = true,
     val clientToken: String,
+    /** One actual activity can belong to a session and the daily diary without being copied. */
+    val workoutId: Long? = null,
 )
 
 /** A stopped timer remains pending until the user saves or discards it. */

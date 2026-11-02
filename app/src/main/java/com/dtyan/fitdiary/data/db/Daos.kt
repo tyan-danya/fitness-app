@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.domain.MeasurementType
 import kotlinx.coroutines.flow.Flow
@@ -111,18 +112,32 @@ interface WorkoutDao {
     @Query("SELECT COUNT(*) FROM athletes WHERE id = :athleteId AND isArchived = 0")
     suspend fun availableAthlete(athleteId: Long): Int
 
-    @Query("""SELECT w.id, w.startedAt, w.endedAt, w.bodyWeightKg,
+    @Query("""SELECT w.id, w.startedAt, w.endedAt, w.bodyWeightKg, w.kind,
                   COUNT(s.id) AS setCount, COUNT(DISTINCT s.exerciseId) AS exerciseCount,
-                  IFNULL(SUM(s.weightKg * s.reps), 0) AS totalVolume
+                  IFNULL(SUM(s.weightKg * s.reps), 0) AS totalVolume,
+                  (SELECT COUNT(*) FROM activity_entries a JOIN activity_definitions d ON d.id = a.activityId AND d.athleteId = a.athleteId
+                   WHERE a.workoutId = w.id AND a.athleteId = w.athleteId AND d.`key` = 'walking' AND d.kind = 'WALK') AS walkingCount,
+                  (SELECT IFNULL(SUM(a.distanceKm), 0) FROM activity_entries a JOIN activity_definitions d ON d.id = a.activityId AND d.athleteId = a.athleteId
+                   WHERE a.workoutId = w.id AND a.athleteId = w.athleteId AND d.`key` = 'walking' AND d.kind = 'WALK') AS walkingDistanceKm,
+                  (SELECT IFNULL(SUM(a.durationSeconds), 0) FROM activity_entries a JOIN activity_definitions d ON d.id = a.activityId AND d.athleteId = a.athleteId
+                   WHERE a.workoutId = w.id AND a.athleteId = w.athleteId AND d.`key` = 'walking' AND d.kind = 'WALK') AS walkingSeconds
            FROM workouts w LEFT JOIN workout_sets s ON s.workoutId = w.id
            WHERE w.athleteId = :athleteId AND w.endedAt IS NOT NULL
            GROUP BY w.id ORDER BY w.startedAt DESC""")
     fun observeFinishedSummaries(athleteId: Long = 1L): Flow<List<WorkoutSummary>>
+    @Query("""SELECT IFNULL(SUM(CASE WHEN kind = 'STRENGTH' THEN 1 ELSE 0 END), 0) AS strengthCount,
+        IFNULL(SUM(CASE WHEN kind = 'MORNING' THEN 1 ELSE 0 END), 0) AS morningCount
+        FROM workouts WHERE athleteId = :athleteId AND endedAt IS NOT NULL""")
+    fun observeFinishedCounts(athleteId: Long = 1L): Flow<WorkoutCounts>
+    @Query("""SELECT IFNULL(SUM(CASE WHEN kind = 'STRENGTH' THEN 1 ELSE 0 END), 0) AS strengthCount,
+        IFNULL(SUM(CASE WHEN kind = 'MORNING' THEN 1 ELSE 0 END), 0) AS morningCount
+        FROM workouts WHERE athleteId = :athleteId AND endedAt IS NOT NULL""")
+    suspend fun finishedCounts(athleteId: Long = 1L): WorkoutCounts
     @Query("SELECT startedAt FROM workouts WHERE athleteId = :athleteId AND endedAt IS NOT NULL AND startedAt BETWEEN :fromMillis AND :toMillis")
     suspend fun startTimesBetween(fromMillis: Long, toMillis: Long, athleteId: Long = 1L): List<Long>
     @Query("SELECT * FROM workouts WHERE athleteId = :athleteId AND endedAt IS NOT NULL ORDER BY startedAt")
     suspend fun getAllFinishedOnce(athleteId: Long = 1L): List<Workout>
-    @Query("""SELECT w.startedAt, IFNULL(SUM(s.weightKg * s.reps), 0) AS volume
+    @Query("""SELECT w.startedAt, w.kind, IFNULL(SUM(s.weightKg * s.reps), 0) AS volume
            FROM workouts w LEFT JOIN workout_sets s ON s.workoutId = w.id
            WHERE w.athleteId = :athleteId AND w.endedAt IS NOT NULL
            GROUP BY w.id ORDER BY w.startedAt""")
@@ -143,23 +158,26 @@ interface WorkoutDao {
 
     /** Room serializes read-check-write even across repository instances. */
     @Transaction
-    suspend fun startForAthlete(athleteId: Long, now: Long, groupSessionId: String? = null): Workout {
+    suspend fun startForAthlete(athleteId: Long, now: Long, groupSessionId: String? = null,
+        kind: WorkoutKind = WorkoutKind.STRENGTH): Workout {
         ensureDefaultAthlete()
         require(availableAthlete(athleteId) == 1) { "Профиль не найден или скрыт" }
         getActiveOnce(athleteId)?.let { existing ->
+            require(existing.kind == kind) { "Сначала завершите текущее занятие другого типа" }
             if (groupSessionId != null && existing.groupSessionId != groupSessionId) {
                 return existing.copy(groupSessionId = groupSessionId).also { update(it) }
             }
             return existing
         }
-        val workout = Workout(startedAt = now, athleteId = athleteId, groupSessionId = groupSessionId)
+        val workout = Workout(startedAt = now, athleteId = athleteId, groupSessionId = groupSessionId, kind = kind)
         return workout.copy(id = insert(workout))
     }
 
     @Transaction
-    suspend fun startGroup(athleteIds: List<Long>, now: Long, newGroupId: String): List<Workout> {
+    suspend fun startGroup(athleteIds: List<Long>, now: Long, newGroupId: String,
+        kind: WorkoutKind = WorkoutKind.STRENGTH): List<Workout> {
         require(athleteIds.isNotEmpty()) { "Выберите участников" }
-        if (athleteIds.size == 1) return listOf(startForAthlete(athleteIds.single(), now))
+        if (athleteIds.size == 1) return listOf(startForAthlete(athleteIds.single(), now, kind = kind))
         // Earlier builds assigned a group UUID even to a solo session. Such a
         // singleton may join another session without losing its ID, sets or plan.
         val candidateGroups = athleteIds.mapNotNull { getActiveOnce(it)?.groupSessionId }.distinct()
@@ -167,13 +185,16 @@ interface WorkoutDao {
         require(groups.size <= 1) { "Участники уже тренируются в разных группах" }
         val groupId = groups.firstOrNull() ?: newGroupId
         val existingMembers = getGroupBySession(groupId).associateBy { it.athleteId }
+        require(athleteIds.all { existingMembers[it]?.kind?.let { existingKind -> existingKind == kind } != false }) {
+            "Участники уже занимаются в сессии другого типа"
+        }
         // The first selected person is the initiator. Returning their old ended
         // workout would silently open a friend's session instead of starting theirs.
         require(existingMembers[athleteIds.first()]?.endedAt == null) {
             "Вы уже завершили эту совместную тренировку. Начните отдельную тренировку или дождитесь остальных участников."
         }
         val existingActiveIds = athleteIds.mapNotNull { getActiveOnce(it)?.id }.toSet()
-        val workouts = athleteIds.map { existingMembers[it] ?: startForAthlete(it, now, groupId) }
+        val workouts = athleteIds.map { existingMembers[it] ?: startForAthlete(it, now, groupId, kind) }
         val sourcePlan = getPlanOnce(workouts.first().id)
         workouts.drop(1).filter { it.id !in existingActiveIds && it.athleteId !in existingMembers }.forEach { newcomer ->
             sourcePlan.forEach { insertPlan(it.copy(workoutId = newcomer.id, completedAt = null, skippedAt = null)) }
@@ -198,6 +219,14 @@ interface WorkoutDao {
     suspend fun deleteWithWeight(workoutId: Long) {
         deleteLinkedWeight(workoutId)
         deleteById(workoutId)
+    }
+
+    @Transaction
+    suspend fun setKindForAthlete(workoutId: Long, kind: WorkoutKind, athleteId: Long) {
+        val workout = requireNotNull(getById(workoutId)?.takeIf { it.athleteId == athleteId }) {
+            "Занятие не найдено в этом профиле"
+        }
+        update(workout.copy(kind = kind))
     }
 
     @Query("SELECT e.* FROM workout_exercises p JOIN exercises e ON e.id = p.exerciseId WHERE p.workoutId = :workoutId ORDER BY p.position, e.id")
@@ -280,12 +309,12 @@ interface WorkoutDao {
 
     @Transaction
     suspend fun repeatPlan(sourceWorkoutId: Long, athleteIds: List<Long>, now: Long, groupId: String): List<Workout> {
-        requireNotNull(getById(sourceWorkoutId)) { "Тренировка не найдена" }
+        val sourceWorkout = requireNotNull(getById(sourceWorkoutId)) { "Тренировка не найдена" }
         require(athleteIds.none { getActiveOnce(it) != null }) { "Сначала завершите текущую тренировку" }
         val sourcePlan = getPlanOnce(sourceWorkoutId).associateBy { it.exerciseId }
         val exerciseIds = (sourcePlan.keys + performedExerciseIds(sourceWorkoutId)).distinct()
-        val workouts = if (athleteIds.size == 1) listOf(startForAthlete(athleteIds.single(), now))
-            else startGroup(athleteIds, now, groupId)
+        val workouts = if (athleteIds.size == 1) listOf(startForAthlete(athleteIds.single(), now, kind = sourceWorkout.kind))
+            else startGroup(athleteIds, now, groupId, sourceWorkout.kind)
         workouts.forEach { workout ->
             exerciseIds.forEachIndexed { index, exerciseId ->
                 val source = sourcePlan[exerciseId]

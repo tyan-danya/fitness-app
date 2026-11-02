@@ -9,9 +9,12 @@ import com.dtyan.fitdiary.data.db.Athlete
 import com.dtyan.fitdiary.data.db.Exercise
 import com.dtyan.fitdiary.data.repo.StatsRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -127,6 +130,53 @@ class HomeViewModelTest {
         vm.startWorkout { startedId = it }
         advanceUntilIdle()
         assertThat(startedId).isEqualTo(existing)
+    }
+
+    @Test
+    fun morningStart_isExplicit_andCannotReplaceActiveStrengthWorkout() = runTest {
+        val vm = createVm()
+        var started: Long? = null
+        vm.startMorningWorkout { started = it }
+        advanceUntilIdle()
+        assertThat(db.workoutDao().getById(started!!)!!.kind).isEqualTo(WorkoutKind.MORNING)
+        workoutRepo.finishWorkout(started!!, null)
+        val strength = workoutRepo.startWorkout()
+        started = null
+        vm.startMorningWorkout { started = it }
+        advanceUntilIdle()
+        assertThat(started).isNull()
+        assertThat(vm.error.value).isNotNull()
+        assertThat(vm.starting.value).isFalse()
+        assertThat(db.workoutDao().getActiveOnce(1)!!.id).isEqualTo(strength)
+        assertThat(db.workoutDao().getById(strength)!!.kind).isEqualTo(WorkoutKind.STRENGTH)
+    }
+
+    @Test
+    fun morningJoin_keepsSessionKind_andStatsDoNotCountItAsStrength() = runTest {
+        db.athleteDao().insert(Athlete(id = 2, name = "Друг"))
+        val now = System.currentTimeMillis()
+        val morning = workoutRepo.startWorkout(now = now - hour, kind = WorkoutKind.MORNING)
+        val vm = createVm()
+        var opened = -1L
+        vm.startTogether(listOf(1, 2), WorkoutKind.MORNING) { opened = it }
+        advanceUntilIdle()
+        assertThat(opened).isEqualTo(morning)
+        assertThat(db.workoutDao().getActiveOnce(2)!!.kind).isEqualTo(WorkoutKind.MORNING)
+        workoutRepo.finishGroupWorkout(morning)
+        val summary = db.workoutDao().observeFinishedSummaries(1).first().single()
+        assertThat(summary.id).isEqualTo(morning)
+        assertThat(summary.kind).isEqualTo(WorkoutKind.MORNING)
+        // This subscription starts after earlier advanceUntilIdle calls exhausted foreground work.
+        // Start it eagerly: advanceUntilIdle intentionally skips a queue containing only background jobs.
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.stats.collect { } }
+        advanceUntilIdle()
+        assertThat(vm.stats.value.workoutsLast7Days).isEqualTo(0)
+        assertThat(vm.stats.value.weeklyStreak).isEqualTo(0)
+        assertThat(vm.stats.value.morningsLast7Days).isEqualTo(1)
+        finishedWorkout(now - 3 * hour)
+        advanceUntilIdle()
+        assertThat(vm.stats.value.workoutsLast7Days).isEqualTo(1)
+        assertThat(vm.stats.value.morningsLast7Days).isEqualTo(1)
     }
 
     // ---------- Недельная статистика ----------

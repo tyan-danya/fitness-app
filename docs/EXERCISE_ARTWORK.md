@@ -35,10 +35,12 @@ Rejected upstream mappings: `lat-pulldown` shows a behind-neck variation; `assis
 | `barbell_squat` | `squat` | 2 |  |
 | `leg_press` | `leg-press` | 2 | Пример наклонного жима ногами; настройка сиденья и ограничителей зависит от модели. |
 | `leg_extension` | `leg-extension` | 2 |  |
+| `seated_leg_curl` | `seated-leg-curl` | 1 | Сгибание ног сидя; настройку валика и фиксатора бёдер уточняют по табличке модели. |
 | `machine_calf_raise` | `standing-calf-raise` | 1 | Пример подъёма на носки стоя с плечевыми упорами. |
 | `seated_dumbbell_press` | `seated-dumbbell-press` | 1 |  |
 | `standing_barbell_press` | `overhead-press` | 1 |  |
 | `lateral_raise` | `lateral-raise` | 1 |  |
+| `machine_lateral_raise` | `machine-lateral-raise` | 1 | Разведение рук в тренажёре с боковыми рычагами; выбран исходный frame-2, без изменения пикселей. |
 | `barbell_curl` | `ez-bar-curl` | 1 | На рисунке вариант с EZ-грифом; форма грифа отличается от прямой штанги. |
 | `dumbbell_curl` | `bicep-curl` | 1 |  |
 | `hammer_curl` | `hammer-curl` | 1 |  |

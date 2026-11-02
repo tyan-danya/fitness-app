@@ -1,6 +1,7 @@
 package com.dtyan.fitdiary.ui.stats
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -41,6 +44,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.data.db.SetWithExercise
 import com.dtyan.fitdiary.domain.ExerciseGuides
+import com.dtyan.fitdiary.domain.WorkoutKind
+import com.dtyan.fitdiary.domain.title
+import com.dtyan.fitdiary.ui.workout.MorningWalkingCard
+import com.dtyan.fitdiary.ui.workout.MorningWalkingDialog
 import com.dtyan.fitdiary.ui.common.DetailTopBar
 import com.dtyan.fitdiary.ui.common.EmptyState
 import com.dtyan.fitdiary.ui.common.ExerciseGuideThumb
@@ -69,17 +76,22 @@ fun WorkoutDetailsScreen(
         WorkoutDetailsViewModel(
             workoutId = workoutId,
             workoutRepository = container.workoutRepository,
+            activityRepository = container.activityRepository,
         )
     }
     val state by vm.state.collectAsStateWithLifecycle()
     var showDelete by rememberSaveable(workoutId) { mutableStateOf(false) }
+    var showKind by rememberSaveable(workoutId) { mutableStateOf(false) }
+    var showWalking by rememberSaveable(workoutId) { mutableStateOf(false) }
+    var walkingEditorId by rememberSaveable(workoutId) { mutableStateOf<Long?>(null) }
+    var walkingDeleteId by rememberSaveable(workoutId) { mutableStateOf<Long?>(null) }
     val athletes by container.profiles.allProfiles.collectAsStateWithLifecycle(emptyList())
 
     val workout = state.workout
     val title = if (workout != null) {
         val date = Instant.ofEpochMilli(workout.startedAt)
             .atZone(ZoneId.systemDefault()).toLocalDate()
-        "Тренировка · ${Format.dateShort(date)}"
+        "${workout.kind.title} · ${Format.dateShort(date)}"
     } else {
         "Тренировка"
     }
@@ -95,6 +107,7 @@ fun WorkoutDetailsScreen(
                 onBack = onBack,
                 actions = {
                     if (workout != null) OverflowMenu(listOf(
+                        MenuAction("Изменить тип занятия", Icons.Rounded.Tune) { vm.clearError(); showKind = true },
                         MenuAction("Удалить тренировку", Icons.Rounded.Delete, destructive = true) { showDelete = true },
                     ), enabled = !state.busy)
                 },
@@ -138,6 +151,12 @@ fun WorkoutDetailsScreen(
                             bodyWeightKg = workout.bodyWeightKg,
                         )
                     }
+                    if (workout.kind == WorkoutKind.MORNING || state.walkingEntries.isNotEmpty()) item(key = "walking") {
+                        MorningWalkingCard(state.walkingEntries, owner ?: "Участник", state.busy,
+                            onAdd = { vm.clearError(); walkingEditorId = null; showWalking = true },
+                            onEdit = { vm.clearError(); walkingEditorId = it.id; showWalking = true },
+                            onDelete = { vm.clearError(); walkingDeleteId = it.id })
+                    }
                     items(state.groups, key = { it.exerciseId }) { group ->
                         ExerciseGroupCard(group)
                     }
@@ -168,7 +187,7 @@ fun WorkoutDetailsScreen(
         onDismissRequest = { if (!state.busy) showDelete = false },
         title = { Text("Удалить эту тренировку?") },
         text = { Column {
-            Text("Тренировка, её подходы и связанное взвешивание будут удалены. Тренировки друзей сохранятся.")
+            Text("Занятие, его подходы, отрезки дорожки и связанное взвешивание будут удалены. Занятия друзей сохранятся.")
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         } },
         confirmButton = { TextButton(enabled = !state.busy, onClick = {
@@ -176,6 +195,48 @@ fun WorkoutDetailsScreen(
         }) { Text(if (state.busy) "Удаляем…" else "Удалить", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(enabled = !state.busy, onClick = { showDelete = false }) { Text("Отмена") } },
     )
+    val editedWalk = state.walkingEntries.firstOrNull { it.id == walkingEditorId }
+    if (showWalking && workout != null && (walkingEditorId == null || editedWalk != null)) {
+        MorningWalkingDialog(workoutId,
+            Instant.ofEpochMilli(workout.startedAt).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay(),
+            editedWalk, owner ?: "Участник", state.busy, state.error,
+            onEdit = vm::clearError, onDismiss = { showWalking = false; vm.clearError() },
+            onSave = { draft -> vm.saveWalking(draft, editedWalk) { showWalking = false } })
+    }
+    state.walkingEntries.firstOrNull { it.id == walkingDeleteId }?.let { entry ->
+        AlertDialog(onDismissRequest = { if (!state.busy) walkingDeleteId = null },
+            title = { Text("Удалить отрезок дорожки?") },
+            text = { Column {
+                Text("Этот отрезок исчезнет из занятия и дневного итога ходьбы.")
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            } },
+            confirmButton = { TextButton(enabled = !state.busy, onClick = {
+                vm.deleteWalking(entry) { walkingDeleteId = null }
+            }) { Text("Удалить отрезок") } },
+            dismissButton = { TextButton(enabled = !state.busy, onClick = { walkingDeleteId = null }) { Text("Отмена") } },
+        )
+    }
+    if (showKind && workout != null) {
+        var chosenName by rememberSaveable(workoutId, workout.kind) { mutableStateOf(workout.kind.name) }
+        AlertDialog(onDismissRequest = { if (!state.busy) showKind = false },
+            title = { Text("Тип занятия") },
+            text = { Column {
+                Text("Выберите, в какой счётчик попадёт занятие. Подходы, дорожка и вес сохранятся.")
+                WorkoutKind.entries.forEach { kind ->
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !state.busy) { chosenName = kind.name },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = chosenName == kind.name, onClick = { chosenName = kind.name }, enabled = !state.busy)
+                        Text(kind.title)
+                    }
+                }
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            } },
+            confirmButton = { TextButton(enabled = !state.busy, onClick = {
+                vm.changeKind(WorkoutKind.valueOf(chosenName)) { showKind = false }
+            }) { Text("Сохранить тип") } },
+            dismissButton = { TextButton(enabled = !state.busy, onClick = { showKind = false }) { Text("Отмена") } },
+        )
+    }
 }
 
 /** Шапка-сводка на statsContainer: длительность, подходы, тоннаж и контрольный вес. */

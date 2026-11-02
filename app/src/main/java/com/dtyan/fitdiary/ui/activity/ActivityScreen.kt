@@ -262,7 +262,7 @@ fun ActivityScreen(onBack: () -> Unit, onOpenPrograms: (() -> Unit)? = null) = F
                                 }
                             }
                         }
-                        Text("Только записи этого раздела. Тренировки в зале считаются отдельно.", style = MaterialTheme.typography.bodySmall,
+                        Text("Дневные записи и дорожка из занятий в зале. Подходы с весом — в истории тренировок. Шаги относятся к записанной ходьбе, а не ко всему дню.", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -499,6 +499,8 @@ private fun ActivityLogCard(entry: ActivityEntry, definition: ActivityDefinition
         Row(verticalAlignment = Alignment.Top) {
           Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(definition.name, style = MaterialTheme.typography.titleSmall)
+            if (entry.workoutId != null) Text("Из занятия в зале · без повторного учёта", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(entryDescription(entry, definition.kind), style = MaterialTheme.typography.titleLarge)
             Text("Записано в ${Format.time(entry.timestamp)}", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)

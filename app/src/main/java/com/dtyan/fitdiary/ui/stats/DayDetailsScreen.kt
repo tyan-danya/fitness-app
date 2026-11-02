@@ -72,7 +72,7 @@ fun DayDetailsScreen(
             item(key = "workouts_header") {
                 SectionHeader(
                     icon = Icons.Rounded.FitnessCenter,
-                    title = "Тренировки",
+                    title = "Занятия",
                     iconTint = fitAccents.workout,
                     iconContainer = fitAccents.workoutContainer,
                 )
@@ -81,7 +81,7 @@ fun DayDetailsScreen(
                 item(key = "workouts_empty") {
                     SectionSurface {
                         EmptyState(
-                            title = "Тренировок не было",
+                            title = "Занятия не записаны",
                             subtitle = null,
                             illustration = { IllustrationDumbbell(size = 96.dp) },
                         )

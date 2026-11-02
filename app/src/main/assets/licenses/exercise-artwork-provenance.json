@@ -1310,6 +1310,65 @@
           "changes": "None. Original generated PNG bytes copied unchanged."
         }
       ]
+    },
+    {
+      "key": "machine_lateral_raise",
+      "origin": "workout-guide",
+      "upstreamSlug": "machine-lateral-raise",
+      "upstreamCommit": "aac599224bb9780305239607ef98540b7e0ce389",
+      "credit": "Bryl Lim / Workout Guide · CC BY-SA 4.0",
+      "sourceUrl": "https://github.com/bryllim/workout-guide/tree/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/machine-lateral-raise",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "caption": "Пример разведения рук в тренажёре с боковыми рычагами; настройка опор зависит от модели.",
+      "darkBackground": true,
+      "frames": [
+        {
+          "resource": "exercise_machine_lateral_raise_2",
+          "path": "app/src/main/res/drawable-nodpi/exercise_machine_lateral_raise_2.png",
+          "sourceUrl": "https://raw.githubusercontent.com/bryllim/workout-guide/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/machine-lateral-raise/frame-2.png",
+          "sha256": "9c4552a4c68d892a37d0b5ceaabaadf9be271fd40d142b47dd605c13942d5e9d",
+          "upstreamAttribution": {
+            "creator": "Bryl Lim",
+            "creatorUrl": "https://bryllim.com",
+            "license": "CC BY-SA 4.0",
+            "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/"
+          },
+          "changes": "None. Original upstream PNG bytes copied unchanged."
+        }
+      ]
+    },
+    {
+      "key": "seated_leg_curl",
+      "origin": "workout-guide",
+      "upstreamSlug": "seated-leg-curl",
+      "upstreamCommit": "aac599224bb9780305239607ef98540b7e0ce389",
+      "credit": "Everkinetic; Bryl Lim / Workout Guide · CC BY-SA 4.0",
+      "sourceUrl": "https://github.com/bryllim/workout-guide/tree/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/seated-leg-curl",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "caption": "Схема сгибания ног сидя; положение валика и фиксатора бёдер уточняйте по табличке своей модели.",
+      "darkBackground": true,
+      "frames": [
+        {
+          "resource": "exercise_seated_leg_curl_1",
+          "path": "app/src/main/res/drawable-nodpi/exercise_seated_leg_curl_1.png",
+          "sourceUrl": "https://raw.githubusercontent.com/bryllim/workout-guide/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/seated-leg-curl/frame-1.png",
+          "sha256": "948b7bc680415fbadfc8ed457e9ba981a1b09d9dcba3c4a931a544e2ef05896f",
+          "upstreamAttribution": {
+            "creator": "Bryl Lim",
+            "creatorUrl": "https://bryllim.com",
+            "license": "CC BY-SA 4.0",
+            "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+            "source": {
+              "name": "Everkinetic",
+              "url": "https://github.com/everkinetic/data/blob/main/dist/svg/0119-tension.svg",
+              "license": "CC BY-SA 4.0",
+              "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+              "changes": "Rasterized on a transparent 512 × 512 canvas, recolored for monochrome display, and vector-traced."
+            }
+          },
+          "changes": "None. Original upstream PNG bytes copied unchanged."
+        }
+      ]
     }
   ]
 }

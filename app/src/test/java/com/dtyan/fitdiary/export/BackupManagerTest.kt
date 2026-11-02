@@ -15,6 +15,7 @@ import com.dtyan.fitdiary.data.repo.ActivityEntryInput
 import com.dtyan.fitdiary.data.repo.PlanBundleRepository
 import com.dtyan.fitdiary.domain.ActivityKind
 import com.dtyan.fitdiary.domain.MeasurementType
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -206,7 +207,7 @@ class BackupManagerTest {
         settings.setPushUpDailyGoal(65, 2)
         val content = entries(archive).toMutableMap()
         val document = Json.parseToJsonElement(content.getValue("diary.json").toString(Charsets.UTF_8)).jsonObject
-        val tables = document["tables"]!!.jsonObject.toMutableMap().apply {
+        val tables = preSchema10Tables(document).toMutableMap().apply {
             keys.filter { it.startsWith("activity_") }.forEach { remove(it) }
             remove("workout_templates"); remove("template_exercises"); remove("favorite_exercises"); remove("disliked_exercises")
             put("workout_exercises", JsonArray(getValue("workout_exercises").jsonArray.map { row ->
@@ -341,10 +342,105 @@ class BackupManagerTest {
         assertThat(settings.settings.value.calorieGoal).isEqualTo(2500)
     }
 
+    @Test fun sessionKindAndSingleWalkingLinkRoundTripWithoutDuplicatingDiaryActivity() = runTest {
+        seed()
+        db.workoutDao().setKindForAthlete(1, WorkoutKind.MORNING, 2)
+        val activity = ActivityRepository(db, clock = AndroidActivityClock(context))
+        val input = ActivityEntryInput(20000, durationSeconds = 1200, distanceKm = 2.0, clientToken = "session-walk")
+        val id = activity.saveWorkoutWalking(1, input, 2)
+        val walking = activity.getAllDefinitions(2).single { it.key == "walking" }.id
+        val dailyId = activity.saveEntry(walking, input.copy(clientToken = "daily-walk"), 2)
+        manager.writeArchive(archive)
+        db.workoutDao().setKindForAthlete(1, WorkoutKind.STRENGTH, 2)
+        activity.deleteEntry(id, 2)
+        manager.restoreBackup(manager.inspectArchive(archive.inputStream()))
+        assertThat(db.workoutDao().getById(1)!!.kind).isEqualTo(WorkoutKind.MORNING)
+        assertThat(activity.getAllEntries(2).map { it.id }).containsExactly(id, dailyId)
+        assertThat(activity.observeWalkingForWorkout(1, 2).first().single().id).isEqualTo(id)
+        assertThat(activity.getAllEntries(2).sumOf { it.durationSeconds ?: 0L }).isEqualTo(2400L)
+        assertThat(activity.getAllEntries(1)).isEmpty()
+        // Classification is editable even when there is cardio; the backup remains valid.
+        db.workoutDao().setKindForAthlete(1, WorkoutKind.STRENGTH, 2)
+        manager.writeArchive(archive)
+        val preview = manager.inspectArchive(archive.inputStream())
+        manager.discard(preview)
+    }
+
+    @Test fun schema9BackupPreservesMarksSkipsAndDailyActivityWithoutInventingSessionLinks() = runTest {
+        seed()
+        db.exerciseDao().markFavorite(2, 1, 1000)
+        db.exerciseDao().markDisliked(1, 1, 2000)
+        db.workoutDao().skipExercise(1, 1, true, 3000)
+        val activity = ActivityRepository(db, clock = AndroidActivityClock(context))
+        activity.ensureDefaults(2)
+        val walking = activity.getAllDefinitions(2).single { it.key == "walking" }.id
+        val input = ActivityEntryInput(20000, durationSeconds = 1200, clientToken = "legacy-daily")
+        activity.saveEntry(walking, input, 2)
+        manager.writeArchive(archive)
+        val content = entries(archive)
+        val document = Json.parseToJsonElement(content.getValue("diary.json").toString(Charsets.UTF_8)).jsonObject
+        val old = JsonObject(document + mapOf("schemaVersion" to JsonPrimitive(9), "tables" to JsonObject(preSchema10Tables(document))))
+        db.workoutDao().setKindForAthlete(1, WorkoutKind.MORNING, 2)
+        activity.saveWorkoutWalking(1, input.copy(clientToken = "current-session"), 2)
+        manager.restoreBackup(manager.inspectArchive(ByteArrayInputStream(zip(content + ("diary.json" to old.toString().toByteArray())))))
+        assertThat(db.workoutDao().getById(1)!!.kind).isEqualTo(WorkoutKind.STRENGTH)
+        assertThat(db.workoutDao().getPlanOnce(1).single().skippedAt).isEqualTo(3000L)
+        assertThat(db.exerciseDao().getFavoriteIds(2)).containsExactly(1L)
+        assertThat(db.exerciseDao().getDislikedIds(1)).containsExactly(1L)
+        assertThat(activity.getAllEntries(2).single().workoutId).isNull()
+        assertThat(activity.getAllEntries(2).single().clientToken).isEqualTo("legacy-daily")
+        assertThat(db.workoutSetDao().getForWorkoutOnce(1)).hasSize(1)
+    }
+
+    @Test fun invalidSessionKindAndMissingForeignOrNonWalkingLinkAreRejectedBeforeRestore() = runTest {
+        seed()
+        db.workoutDao().insert(Workout(2, 1000, athleteId = 1))
+        db.workoutDao().setKindForAthlete(1, WorkoutKind.MORNING, 2)
+        val activity = ActivityRepository(db, clock = AndroidActivityClock(context))
+        val entryId = activity.saveWorkoutWalking(1, ActivityEntryInput(20000, durationSeconds = 1200, clientToken = "linked"), 2)
+        manager.writeArchive(archive)
+        val content = entries(archive)
+        val document = Json.parseToJsonElement(content.getValue("diary.json").toString(Charsets.UTF_8)).jsonObject
+        val tables = document.getValue("tables").jsonObject
+        val invalidCases = listOf(
+            tables + ("workouts" to JsonArray(tables.getValue("workouts").jsonArray.map {
+                JsonObject(it.jsonObject + ("kind" to JsonPrimitive("UNKNOWN")))
+            })),
+            tables + ("activity_entries" to JsonArray(tables.getValue("activity_entries").jsonArray.map {
+                JsonObject(it.jsonObject + ("workoutId" to JsonPrimitive(999)))
+            })),
+            tables + ("activity_entries" to JsonArray(tables.getValue("activity_entries").jsonArray.map {
+                JsonObject(it.jsonObject + ("workoutId" to JsonPrimitive(2)))
+            })),
+            tables + ("activity_definitions" to JsonArray(tables.getValue("activity_definitions").jsonArray.map {
+                val row = it.jsonObject
+                if (row["key"]!!.jsonPrimitive.content == "walking") JsonObject(row + ("key" to JsonPrimitive("custom_walking"))) else row
+            })),
+        )
+        val beforeSettings = settings.exportSafeSettings()
+        for (invalid in invalidCases) {
+            val bad = JsonObject(document + ("tables" to JsonObject(invalid)))
+            assertThat(runCatching { manager.inspectArchive(ByteArrayInputStream(zip(content + ("diary.json" to bad.toString().toByteArray())))) }.isFailure).isTrue()
+            assertThat(db.workoutDao().getById(1)!!.kind).isEqualTo(WorkoutKind.MORNING)
+            assertThat(activity.observeWalkingForWorkout(1, 2).first().single().id).isEqualTo(entryId)
+            assertThat(db.workoutSetDao().getForWorkoutOnce(1)).hasSize(1)
+            assertThat(settings.exportSafeSettings()).isEqualTo(beforeSettings)
+        }
+    }
+
     /** Таблицы документа, как их писали 1.5–1.12: без «Не нравится» и без отметки пропуска в плане. */
     private fun preSchema9Tables(document: JsonObject): Map<String, JsonElement> =
-        document["tables"]!!.jsonObject.filterKeys { it != "disliked_exercises" }.mapValues { (table, rows) ->
+        preSchema10Tables(document).filterKeys { it != "disliked_exercises" }.mapValues { (table, rows) ->
             if (table != "workout_exercises") rows else JsonArray(rows.jsonArray.map { JsonObject(it.jsonObject - "skippedAt") })
+        }
+
+    private fun preSchema10Tables(document: JsonObject): Map<String, JsonElement> =
+        document["tables"]!!.jsonObject.mapValues { (table, rows) ->
+            when (table) {
+                "workouts" -> JsonArray(rows.jsonArray.map { JsonObject(it.jsonObject - "kind") })
+                "activity_entries" -> JsonArray(rows.jsonArray.map { JsonObject(it.jsonObject - "workoutId") })
+                else -> rows
+            }
         }
 
     private fun dislikeRow(athleteId: Long, exerciseId: Long, createdAt: Long) = buildJsonObject {
@@ -446,7 +542,7 @@ class BackupManagerTest {
         db.exerciseDao().insertFavorite(FavoriteExercise(2, 1, 2000))
         manager.writeArchive(archive)
         val document = Json.parseToJsonElement(entries(archive).getValue("diary.json").toString(Charsets.UTF_8)).jsonObject
-        assertThat(document["schemaVersion"]!!.jsonPrimitive.int).isEqualTo(9)
+        assertThat(document["schemaVersion"]!!.jsonPrimitive.int).isEqualTo(10)
         // Deterministic snapshot order: athleteId, exerciseId.
         assertThat(document["tables"]!!.jsonObject.getValue("favorite_exercises").jsonArray.map {
             it.jsonObject["athleteId"]!!.jsonPrimitive.long to it.jsonObject["exerciseId"]!!.jsonPrimitive.long

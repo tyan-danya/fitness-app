@@ -8,6 +8,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.domain.MeasurementType
+import com.dtyan.fitdiary.domain.WorkoutKind
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.flow.first
@@ -19,7 +20,7 @@ import java.time.ZoneId
 import org.robolectric.RobolectricTestRunner
 
 /**
- * Тесты миграций 1→2 … 7→8 (каждый Room-тест доводит файл до текущей версии 8).
+ * Тесты миграций 1→2 … 9→10 (каждый Room-тест доводит файл до текущей версии 10).
  *
  * MigrationTestHelper под Robolectric не работает: AGP не кладёт assets
  * test-sourceSet-а в android_merged_assets / apk-for-local-test, поэтому
@@ -202,7 +203,7 @@ class MigrationTest {
         openHelpers.removeAt(openHelpers.lastIndex).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
         try {
@@ -312,7 +313,7 @@ class MigrationTest {
         openHelpers.removeAt(openHelpers.lastIndex).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
         try {
@@ -362,7 +363,7 @@ class MigrationTest {
         openHelpers.removeAt(openHelpers.lastIndex).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
             .allowMainThreadQueries()
             .build()
         try {
@@ -394,7 +395,7 @@ class MigrationTest {
         openHelpers.removeAt(openHelpers.lastIndex).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
+            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
             .allowMainThreadQueries().build()
         try {
             assertThat(db.athleteDao().getById(1)!!.name).isEqualTo("Я")
@@ -425,7 +426,7 @@ class MigrationTest {
         old.version = 3
         openHelpers.removeAt(openHelpers.lastIndex).close()
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
+            .addMigrations(AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10)
             .allowMainThreadQueries().build()
         try {
             assertThat(db.athleteDao().getActiveOnce().single().id).isEqualTo(1L)
@@ -451,7 +452,7 @@ class MigrationTest {
         openHelpers.removeAt(openHelpers.lastIndex).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9).allowMainThreadQueries().build()
+            .addMigrations(AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10).allowMainThreadQueries().build()
         try {
             // Opening via Room also checks every column, index and foreign key in schema 6.
             val plan = db.workoutDao().observePlan(2).first()
@@ -493,7 +494,7 @@ class MigrationTest {
         old.version = 6
         openHelpers.removeAt(openHelpers.lastIndex).close()
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9).allowMainThreadQueries().build()
+            .addMigrations(AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10).allowMainThreadQueries().build()
         try {
             // Real Room validates schema 7, including composite foreign keys and uniqueness.
             assertThat(db.templateDao().getById(1, 2)!!.name).isEqualTo("Сохранённый план")
@@ -579,7 +580,7 @@ class MigrationTest {
         openHelpers.removeAt(openHelpers.lastIndex).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9).allowMainThreadQueries().build()
+            .addMigrations(AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10).allowMainThreadQueries().build()
         try {
             // Room сверяет схему 9 целиком (колонки, ключ, индекс, внешние ключи) — иначе открытие упадёт.
             assertThat(db.workoutSetDao().getForWorkoutOnce(1).single().weightKg).isEqualTo(100.0)
@@ -602,6 +603,45 @@ class MigrationTest {
             db.exerciseDao().deleteFavorite(athleteId = 1, exerciseId = 2)
             assertThat(db.exerciseDao().getFavoriteIds(1)).containsExactly(1L)
             assertThat(db.exerciseDao().getFavoriteIds(2)).containsExactly(3L)
+        } finally { db.close() }
+    }
+
+    @Test
+    fun roomOpens_v9File_preservesHistoryAndAddsExplicitTypeAndCascadingWalkingLink() = runTest {
+        val old = createV8DatabaseWithData()
+        AppDatabase.MIGRATION_8_9.migrate(old)
+        old.execSQL("INSERT INTO disliked_exercises(athleteId, exerciseId, createdAt) VALUES(1, 3, 20)")
+        old.execSQL("UPDATE workout_exercises SET skippedAt=3000 WHERE workoutId=1")
+        old.execSQL("""INSERT INTO activity_entries(id, athleteId, activityId, epochDay, timestamp, durationSeconds, isClean, clientToken)
+            VALUES(1, 2, 1, 20000, 6000, 30, 1, 'old-plank')""")
+        old.version = 9
+        openHelpers.removeAt(openHelpers.lastIndex).close()
+
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
+            .addMigrations(AppDatabase.MIGRATION_9_10).allowMainThreadQueries().build()
+        try {
+            // Opening validates Room's full schema, including the new FK and index after ALTER TABLE.
+            assertThat(db.workoutDao().getById(1)!!.kind).isEqualTo(WorkoutKind.STRENGTH)
+            assertThat(db.workoutSetDao().getForWorkoutOnce(1).single().weightKg).isEqualTo(100.0)
+            assertThat(db.workoutDao().getPlanOnce(1).single().skippedAt).isEqualTo(3000L)
+            assertThat(db.exerciseDao().getFavoriteIds(2)).containsExactly(2L)
+            assertThat(db.exerciseDao().getDislikedIds(1)).containsExactly(3L)
+            val oldEntry = db.activityDao().getAllEntries(2).single()
+            assertThat(oldEntry.durationSeconds).isEqualTo(30L)
+            assertThat(oldEntry.workoutId).isNull()
+            val walking = db.activityDao().insertDefinition(ActivityDefinition(athleteId = 1,
+                key = "walking", name = "Walking", kind = com.dtyan.fitdiary.domain.ActivityKind.WALK,
+                goalMetric = com.dtyan.fitdiary.domain.ActivityMetric.DURATION_SECONDS, goalsJson = "[]"))
+            db.workoutDao().setKindForAthlete(1, WorkoutKind.MORNING, 1)
+            val linked = ActivityEntry(athleteId = 1, activityId = walking, epochDay = 20000,
+                timestamp = 7000, durationSeconds = 1200, clientToken = "linked", workoutId = 1)
+            db.activityDao().insertEntry(linked)
+            db.activityDao().insertEntry(linked.copy(clientToken = "daily", workoutId = null))
+            assertThat(runCatching { db.activityDao().insertEntry(linked.copy(clientToken = "missing-parent", workoutId = 999)) }.isFailure).isTrue()
+            db.workoutDao().deleteWithWeight(1)
+            assertThat(db.activityDao().getAllEntries(1).single().clientToken).isEqualTo("daily")
+            assertThat(db.activityDao().getAllEntries(2).single()).isEqualTo(oldEntry)
+            db.openHelper.readableDatabase.query("PRAGMA foreign_key_check").use { assertThat(it.moveToFirst()).isFalse() }
         } finally { db.close() }
     }
 
@@ -656,7 +696,7 @@ class MigrationTest {
         openHelpers.removeAt(openHelpers.lastIndex).close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
-            .addMigrations(AppDatabase.MIGRATION_8_9).allowMainThreadQueries().build()
+            .addMigrations(AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10).allowMainThreadQueries().build()
         try {
             assertThat(db.workoutDao().getPlanOnce(1).single().skippedAt).isNull()
             assertThat(db.exerciseDao().getFavoriteIds(2)).containsExactly(2L)

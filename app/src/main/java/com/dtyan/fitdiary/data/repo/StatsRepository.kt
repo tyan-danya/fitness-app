@@ -7,6 +7,7 @@ import com.dtyan.fitdiary.data.db.Workout
 import com.dtyan.fitdiary.data.db.WorkoutDao
 import com.dtyan.fitdiary.data.db.WorkoutSetDao
 import com.dtyan.fitdiary.data.db.WorkoutVolumePoint
+import com.dtyan.fitdiary.data.db.WorkoutCounts
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ class StatsRepository(
     private val activeAthleteId: StateFlow<Long> = MutableStateFlow(1L),
 ) {
     val currentAthleteId: Long get() = activeAthleteId.value
+    fun observeWorkoutCounts(): Flow<WorkoutCounts> = activeAthleteId.flatMapLatest { workoutDao.observeFinishedCounts(it) }
     suspend fun workoutStartTimesBetween(fromMillis: Long, toMillis: Long, athleteId: Long = activeAthleteId.value): List<Long> =
         workoutDao.startTimesBetween(fromMillis, toMillis, athleteId)
     fun observeWeightHistory(): Flow<List<WeightEntry>> = activeAthleteId.flatMapLatest { weightDao.observeAll(it) }

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [Athlete::class, Exercise::class, Workout::class, WorkoutSet::class, Meal::class, WeightEntry::class, BodyMeasurement::class, WorkoutExercise::class, WorkoutTemplate::class, TemplateExercise::class, ActivityDefinition::class, ActivityEntry::class, ActivityTimer::class, ActivityPlan::class, FavoriteExercise::class, DislikedExercise::class],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -201,6 +201,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v10: явный тип занятия и одна запись дорожки, связанная с занятием и дневником. */
+        val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE workouts ADD COLUMN kind TEXT NOT NULL DEFAULT 'STRENGTH'")
+                db.execSQL("ALTER TABLE activity_entries ADD COLUMN workoutId INTEGER REFERENCES workouts(id) ON UPDATE NO ACTION ON DELETE CASCADE")
+                db.execSQL("CREATE INDEX index_activity_entries_workoutId ON activity_entries(workoutId)")
+            }
+        }
+
         /** Колбэк с предзаполнением каталога упражнений. */
         fun seedCallback(): Callback = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
@@ -212,7 +221,7 @@ abstract class AppDatabase : RoomDatabase() {
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "fitdiary.db")
                 .addCallback(seedCallback())
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .build()
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dtyan.fitdiary.data.db.WorkoutSummary
+import com.dtyan.fitdiary.domain.title
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -27,19 +28,26 @@ fun WorkoutSummaryCard(summary: WorkoutSummary, onClick: () -> Unit, modifier: M
     FitCard(
         modifier = modifier,
         onClick = onClick,
-        onClickLabel = "Открыть тренировку",
+        onClickLabel = "Открыть: ${summary.kind.title}",
         shape = MaterialTheme.shapes.medium,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             DateBadge(Format.local(summary.startedAt).toLocalDate())
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(summary.endedAt?.let { Format.durationHuman(it - summary.startedAt) } ?: "Тренировка",
-                    style = MaterialTheme.typography.titleSmall, maxLines = 1)
-                Text(
+                Text(summary.kind.title, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                summary.endedAt?.let { Text(Format.durationHuman(it - summary.startedAt), style = MaterialTheme.typography.bodySmall) }
+                if (summary.setCount > 0) Text(
                     "${summary.exerciseCount} упр. · ${summary.setCount} " + Format.plural(summary.setCount, "подход", "подхода", "подходов"),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (summary.walkingCount > 0) Text(
+                    "Дорожка: " + listOfNotNull(
+                        summary.walkingDistanceKm.takeIf { it > 0 }?.let { "${Format.weight(it)} км" },
+                        summary.walkingSeconds.takeIf { it > 0 }?.let { Format.durationHuman(it * 1000) },
+                    ).joinToString(" · ").ifBlank { "${summary.walkingCount} отрезков" },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             if (summary.totalVolume > 0) Text(Format.volume(summary.totalVolume), style = MaterialTheme.typography.titleSmall,
