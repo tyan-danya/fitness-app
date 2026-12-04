@@ -13,3 +13,6 @@ captures/
 /keystore/
 /signing.properties
 /fitdiary-v*.apk
+/.local/
+__pycache__/
+.pytest_cache/

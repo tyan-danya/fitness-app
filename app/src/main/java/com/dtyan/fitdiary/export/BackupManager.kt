@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.room.withTransaction
 import com.dtyan.fitdiary.data.SettingsStore
+import com.dtyan.fitdiary.data.MealMediaStore
 import com.dtyan.fitdiary.data.db.AppDatabase
 import com.dtyan.fitdiary.data.repo.ActivityDefinitionInput
 import com.dtyan.fitdiary.data.repo.ActivityEntryInput
@@ -48,6 +49,7 @@ class BackupManager(
         val measurements: Int,
         val templates: Int = 0,
         val activities: Int = 0,
+        val audioNotes: Int = 0,
     )
 
     private val mutex = Mutex()
@@ -73,9 +75,9 @@ class BackupManager(
         private val MARK_TABLES = setOf(FAVORITES, DISLIKES)
         private val V5_TABLES = V6_TABLES.filterNot { it in setOf("workout_templates", "template_exercises") }.toSet()
         /** Schema this build writes and restores; older portable documents are upgraded to it first. */
-        private const val SCHEMA_VERSION = 10
+        private const val SCHEMA_VERSION = 11
         /** Older schema 5/6 backups, those of app 1.7–1.10 (schema 7) and 1.11–1.12 (schema 8) stay restorable. */
-        private val UPGRADABLE_VERSIONS = setOf(5, 6, 7, 8, 9)
+        private val UPGRADABLE_VERSIONS = setOf(5, 6, 7, 8, 9, 10)
         private val PHOTO_PATH = Regex("exercise_photos/[A-Za-z0-9_-]+\\.jpg")
     }
 
@@ -103,8 +105,9 @@ class BackupManager(
         validate(document) // Never export an archive that this version would reject.
         val manifest = json.encodeToString(JsonObject.serializer(), document).toByteArray(Charsets.UTF_8)
         require(manifest.size <= MAX_MANIFEST) { "Дневник слишком большой для этой версии резервной копии" }
-        val photos = photoPaths(document)
-        require(photos.size < MAX_ENTRIES) { "Слишком много фотографий" }
+        val media = mediaPaths(document)
+        require(media.size < MAX_ENTRIES) { "Слишком много вложений" }
+        validateMedia(document, context.filesDir)
         val temporary = File(destination.parentFile, "${destination.name}.${UUID.randomUUID()}.tmp")
         destination.parentFile?.mkdirs()
         try {
@@ -113,15 +116,12 @@ class BackupManager(
                 zip.putNextEntry(ZipEntry(MANIFEST))
                 zip.write(manifest)
                 zip.closeEntry()
-                for (relative in photos) {
-                    require(PHOTO_PATH.matches(relative)) { "Некорректный путь фотографии" }
-                    val photo = File(context.filesDir, relative)
-                    require(photo.isFile && photo.length() in 1..MAX_PHOTO.toLong()) { "Фотография отсутствует или слишком большая: $relative" }
-                    validatePhoto(photo)
-                    total += photo.length()
+                for (relative in media) {
+                    val attachment = mediaFile(context.filesDir, relative)
+                    total += attachment.length()
                     require(total <= MAX_TOTAL) { "Резервная копия слишком большая" }
                     zip.putNextEntry(ZipEntry(relative))
-                    photo.inputStream().use { it.copyTo(zip) }
+                    attachment.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                 }
             }
@@ -179,9 +179,9 @@ class BackupManager(
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     val name = entry.name
-                    require(!entry.isDirectory && (name == MANIFEST || PHOTO_PATH.matches(name))) { "Недопустимый файл в архиве" }
+                    require(!entry.isDirectory && (name == MANIFEST || isMediaPath(name))) { "Недопустимый файл в архиве" }
                     require(names.add(name) && names.size <= MAX_ENTRIES) { "Повторяющиеся файлы или слишком много файлов" }
-                    val bytes = zip.readBytesBounded(if (name == MANIFEST) MAX_MANIFEST else MAX_PHOTO)
+                    val bytes = zip.readBytesBounded(if (name == MANIFEST) MAX_MANIFEST else mediaLimit(name))
                     total += bytes.size
                     require(total <= MAX_TOTAL && bytes.isNotEmpty()) { "Архив пустой или слишком большой" }
                     val target = File(stage, name)
@@ -194,14 +194,14 @@ class BackupManager(
             require(MANIFEST in names) { "В архиве нет дневника" }
             val document = upgradeDocument(json.parseToJsonElement(File(stage, MANIFEST).readText(Charsets.UTF_8)).jsonObject)
             validate(document)
-            val referenced = photoPaths(document)
-            require(names == referenced + MANIFEST) { "Фотографии не соответствуют дневнику" }
-            referenced.forEach { path -> validatePhoto(File(stage, path)) }
+            val referenced = mediaPaths(document)
+            require(names == referenced + MANIFEST) { "Вложения не соответствуют дневнику" }
+            validateMedia(document, stage)
             val tables = document["tables"]!!.jsonObject
             BackupPreview(stage, document, tables["athletes"]!!.jsonArray.size,
                 tables["workouts"]!!.jsonArray.size, tables["meals"]!!.jsonArray.size,
-                referenced.size, tables["body_measurements"]!!.jsonArray.size, tables["workout_templates"]!!.jsonArray.size,
-                tables["activity_entries"]!!.jsonArray.size)
+                referenced.count { !MealMediaStore.isAudioPath(it) }, tables["body_measurements"]!!.jsonArray.size, tables["workout_templates"]!!.jsonArray.size,
+                tables["activity_entries"]!!.jsonArray.size, referenced.count(MealMediaStore::isAudioPath))
         } catch (e: Throwable) {
             stage.deleteRecursively()
             throw e
@@ -213,18 +213,20 @@ class BackupManager(
         mutex.withLock {
             require(preview.staging.isDirectory && preview.staging.parentFile?.canonicalFile == stagingRoot.canonicalFile) { "Предпросмотр устарел" }
             validate(preview.document)
+            // The staged files may have changed since preview; recheck before touching the diary.
+            validateMedia(preview.document, preview.staging)
             val previousSettings = settings.exportSafeSettings()
             // Survives app restart; accessible through recoveryPreview() if needed.
             writeArchive(File(context.filesDir, "backups/before-restore.zip"))
             val newPhotos = mutableListOf<File>()
             var settingsAttempted = false
             try {
-                val renamed = photoPaths(preview.document).associateWith { old ->
-                    val new = "exercise_photos/${UUID.randomUUID()}.jpg"
-                    val destination = File(context.filesDir, new)
+                val renamed = mediaPaths(preview.document).associateWith { old ->
+                    val new = "${old.substringBefore('/')}/${UUID.randomUUID()}.${old.substringAfterLast('.')}"
+                    val destination = mediaFile(context.filesDir, new)
                     destination.parentFile?.mkdirs()
                     newPhotos += destination
-                    File(preview.staging, old).copyTo(destination)
+                    mediaFile(preview.staging, old).copyTo(destination)
                     new
                 }
                 database.withTransaction {
@@ -237,7 +239,8 @@ class BackupManager(
                             val columns = row.keys.toList()
                             val values = columns.map { column ->
                                 val original = row[column]!!
-                                if (table == "exercises" && column == "photoPath" && original != JsonNull)
+                                if (original != JsonNull && ((table == "exercises" && column == "photoPath") ||
+                                    (table == "meals" && column in setOf("photoPath", "audioPath"))))
                                     renamed.getValue(original.jsonPrimitive.content)
                                 else original.sqlValue()
                             }.toTypedArray()
@@ -279,7 +282,7 @@ class BackupManager(
      * exactly the table set of its own version.
      */
     private fun upgradeDocument(document: JsonObject): JsonObject {
-        val version = document["schemaVersion"]?.jsonPrimitive?.intOrNull
+        val version = document["schemaVersion"]?.jsonPrimitive?.intOrNull ?: return document
         if (version !in UPGRADABLE_VERSIONS || database.openHelper.writableDatabase.version != SCHEMA_VERSION) return document
         require(document["format"]?.jsonPrimitive?.content == FORMAT) { "Неизвестный формат резервной копии" }
         val tables = document["tables"] as? JsonObject ?: error("Отсутствует дневник")
@@ -309,7 +312,7 @@ class BackupManager(
         // Favorites appeared in schema 8: an older diary simply has none.
         if (version in setOf(5, 6, 7)) upgraded[FAVORITES] = JsonArray(emptyList())
         // Schema 9: «Не нравится» and skipping inside one workout; nothing was skipped before.
-        if (version != 9) {
+        if (version < 9) {
             upgraded[DISLIKES] = JsonArray(emptyList())
             val plan = upgraded["workout_exercises"] as? JsonArray ?: error("Отсутствует план тренировки")
             upgraded["workout_exercises"] = JsonArray(plan.map { element ->
@@ -319,6 +322,7 @@ class BackupManager(
             })
         }
         // Earlier exports did not have a session type or an activity link. Never infer either from a timestamp.
+        if (version < 10) {
         upgraded["workouts"] = JsonArray(upgraded.getValue("workouts").jsonArray.map { element ->
             val row = element as? JsonObject ?: error("Некорректная запись плана")
             require("kind" !in row) { "Некорректная структура старого занятия" }
@@ -328,6 +332,12 @@ class BackupManager(
             val row = element as? JsonObject ?: error("Некорректная запись активности")
             require("workoutId" !in row) { "Некорректная структура старой активности" }
             JsonObject(row + ("workoutId" to JsonNull))
+        })
+        }
+        upgraded["meals"] = JsonArray(upgraded.getValue("meals").jsonArray.map { element ->
+            val row = element as? JsonObject ?: error("Некорректная запись питания")
+            require(listOf("photoPath", "audioPath", "audioDurationMs").none { it in row }) { "Некорректная структура старого приёма пищи" }
+            JsonObject(row + mapOf("photoPath" to JsonNull, "audioPath" to JsonNull, "audioDurationMs" to JsonNull))
         })
         return JsonObject(document.toMutableMap().apply {
             put("schemaVersion", JsonPrimitive(SCHEMA_VERSION))
@@ -404,7 +414,11 @@ class BackupManager(
                 for (field in listOf("weightKg", "valueCm", "calories", "proteinG", "fatG", "carbsG", "servingG", "caloriesPer100", "proteinPer100", "fatPer100", "carbsPer100")) {
                     row[field]?.takeUnless { it == JsonNull }?.let { require(it.jsonPrimitive.double >= 0) { "Отрицательное значение $field" } }
                 }
-                if (table == "meals") require(row["mealType"]!!.jsonPrimitive.content in setOf("BREAKFAST", "LUNCH", "DINNER", "SNACK")) { "Неизвестный тип приёма" }
+                if (table == "meals") {
+                    require(row["mealType"]!!.jsonPrimitive.content in setOf("BREAKFAST", "LUNCH", "DINNER", "SNACK")) { "Неизвестный тип приёма" }
+                    MealMediaStore.validateMetadata(row.optionalPrimitive("photoPath")?.content,
+                        row.optionalPrimitive("audioPath")?.content, row.optionalPrimitive("audioDurationMs")?.long)
+                }
                 if (table == "workouts") require(row["kind"]!!.jsonPrimitive.content in WorkoutKind.entries.map { it.name }) { "Неизвестный тип занятия" }
                 row["epochDay"]?.let { require(runCatching { java.time.LocalDate.ofEpochDay(it.jsonPrimitive.long) }.isSuccess) { "Некорректная дата" } }
                 if (table == "athletes") require(row["name"]!!.jsonPrimitive.content.trim().length in 1..40) { "Некорректное имя профиля" }
@@ -472,7 +486,11 @@ class BackupManager(
             }
         }
         validateActivities(tables)
-        photoPaths(document).forEach { require(PHOTO_PATH.matches(it)) { "Некорректный путь фотографии" } }
+        tables.getValue("exercises").jsonArray.forEach { element ->
+            element.jsonObject.optionalPrimitive("photoPath")?.content?.let {
+                require(PHOTO_PATH.matches(it)) { "Некорректный путь фотографии упражнения" }
+            }
+        }
     }
 
     private fun validateActivities(tables: JsonObject) {
@@ -537,8 +555,51 @@ class BackupManager(
     private fun JsonObject.optionalPrimitive(key: String): JsonPrimitive? =
         get(key)?.takeUnless { it == JsonNull }?.jsonPrimitive
 
-    private fun photoPaths(document: JsonObject): Set<String> = document["tables"]!!.jsonObject["exercises"]!!.jsonArray
-        .mapNotNull { it.jsonObject["photoPath"]?.takeUnless { value -> value == JsonNull }?.jsonPrimitive?.content }.toSet()
+    private fun mediaPaths(document: JsonObject): Set<String> {
+        val tables = document.getValue("tables").jsonObject
+        return buildSet {
+            tables.getValue("exercises").jsonArray.forEach { it.jsonObject.optionalPrimitive("photoPath")?.content?.let(::add) }
+            tables.getValue("meals").jsonArray.forEach {
+                it.jsonObject.optionalPrimitive("photoPath")?.content?.let(::add)
+                it.jsonObject.optionalPrimitive("audioPath")?.content?.let(::add)
+            }
+        }
+    }
+
+    private fun isMediaPath(path: String): Boolean = PHOTO_PATH.matches(path) || MealMediaStore.isPhotoPath(path) || MealMediaStore.isAudioPath(path)
+    private fun mediaLimit(path: String): Int = if (MealMediaStore.isAudioPath(path)) MealMediaStore.MAX_AUDIO_BYTES.toInt() else MAX_PHOTO
+
+    private fun mediaFile(root: File, path: String): File {
+        require(isMediaPath(path)) { "Некорректный путь вложения" }
+        val directory = File(root, path.substringBefore('/')).canonicalFile
+        require(directory.parentFile == root.canonicalFile) { "Недопустимая папка вложения" }
+        return File(root, path).canonicalFile.also {
+            require(it.parentFile == directory) { "Недопустимый путь вложения" }
+        }
+    }
+
+    private fun validateMedia(document: JsonObject, root: File) {
+        var total = 0L
+        val paths = mediaPaths(document)
+        require(paths.size < MAX_ENTRIES) { "Слишком много вложений" }
+        for (path in paths) {
+            val file = mediaFile(root, path)
+            require(file.isFile && file.length() in 1..mediaLimit(path).toLong()) { "Вложение отсутствует или слишком большое" }
+            total += file.length()
+            require(total <= MAX_TOTAL) { "Резервная копия слишком большая" }
+            when {
+                MealMediaStore.isAudioPath(path) -> MealMediaStore.validateAudioFile(file)
+                MealMediaStore.isPhotoPath(path) -> MealMediaStore.validatePhotoFile(file)
+                else -> validatePhoto(file)
+            }
+        }
+        document.getValue("tables").jsonObject.getValue("meals").jsonArray.forEach { element ->
+            val row = element.jsonObject
+            row.optionalPrimitive("audioPath")?.content?.let { path ->
+                MealMediaStore.validateAudioFile(mediaFile(root, path), row.optionalPrimitive("audioDurationMs")?.long)
+            }
+        }
+    }
 
     private fun validatePhoto(file: File) {
         val isJpeg = file.inputStream().use { it.read() == 0xff && it.read() == 0xd8 && it.read() == 0xff }

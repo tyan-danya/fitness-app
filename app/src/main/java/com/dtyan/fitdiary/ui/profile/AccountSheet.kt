@@ -143,7 +143,7 @@ private data class NameEdit(val id: Long?, val initial: String)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountSheet(onDismiss: () -> Unit, onDataRestored: () -> Unit, onOpenUpdates: () -> Unit) {
+fun AccountSheet(onDismiss: () -> Unit, onDataRestored: () -> Unit, onOpenUpdates: () -> Unit, onOpenSync: () -> Unit = {}) {
     val context = LocalContext.current
     val container = context.appContainer
     val people by container.profiles.allProfiles.collectAsStateWithLifecycle(emptyList())
@@ -208,6 +208,8 @@ fun AccountSheet(onDismiss: () -> Unit, onDataRestored: () -> Unit, onOpenUpdate
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
             BlockTitle("Данные")
+            NavRow("Синхронизация и разборы", Icons.Rounded.Backup, onClick = onOpenSync,
+                subtitle = "Личный дневник на сервере · ответы ассистента", enabled = !busy)
             NavRow("Резервная копия", Icons.Rounded.Backup, onClick = { backupOpen = true },
                 subtitle = "Сохранить или восстановить весь дневник, все профили и фото", enabled = !busy)
             NavRow("Экспорт для Excel", Icons.Rounded.IosShare, onClick = { exportOpen = true },

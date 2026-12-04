@@ -96,6 +96,7 @@ private data class ExportSet(
 
 @Serializable
 private data class ExportMeal(
+    val id: Long,
     val date: String,
     val time: String,
     val name: String,
@@ -110,6 +111,10 @@ private data class ExportMeal(
     val fatPer100: Double? = null,
     val carbsPer100: Double? = null,
     val needsEstimate: Boolean = false,
+    // These are paths inside the device's private filesDir, not publicly accessible URLs.
+    val photoPath: String? = null,
+    val audioPath: String? = null,
+    val audioDurationMs: Long? = null,
 )
 
 /**
@@ -175,6 +180,7 @@ class ExportManager(
         }
         val meals = nutritionRepository.getAllOnce(athleteId).map { meal ->
             ExportMeal(
+                id = meal.id,
                 date = LocalDate.ofEpochDay(meal.epochDay).format(DateTimeFormatter.ISO_LOCAL_DATE),
                 time = timeHm(meal.timestamp),
                 name = meal.name,
@@ -189,6 +195,9 @@ class ExportManager(
                 fatPer100 = meal.fatPer100,
                 carbsPer100 = meal.carbsPer100,
                 needsEstimate = meal.needsEstimate,
+                photoPath = meal.photoPath,
+                audioPath = meal.audioPath,
+                audioDurationMs = meal.audioDurationMs,
             )
         }
         val definitions = activityRepository?.getAllDefinitions(athleteId).orEmpty()

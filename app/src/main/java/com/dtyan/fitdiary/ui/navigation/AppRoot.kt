@@ -56,6 +56,7 @@ import com.dtyan.fitdiary.ui.workout.ExercisePickerScreen
 import com.dtyan.fitdiary.ui.templates.TemplatesScreen
 import com.dtyan.fitdiary.ui.activity.ActivityScreen
 import com.dtyan.fitdiary.ui.update.UpdateDialog
+import com.dtyan.fitdiary.ui.sync.DiarySyncDialog
 
 /** Маршруты приложения. */
 object Routes {
@@ -104,6 +105,7 @@ fun AppRoot(requestedTab: String? = null, requestNonce: Int = 0, updateRequestNo
     var dataRevision by remember { mutableIntStateOf(0) }
     var showUpdates by remember { mutableStateOf(false) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
+    var showSync by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(updateRequestNonce) {
         if (updateRequestNonce > 0) showUpdates = true
     }
@@ -117,8 +119,10 @@ fun AppRoot(requestedTab: String? = null, requestNonce: Int = 0, updateRequestNo
         onDismiss = { showAccount = false },
         onDataRestored = { dataRevision++ },
         onOpenUpdates = { showAccount = false; showUpdates = true },
+        onOpenSync = { showAccount = false; showSync = true },
     )
     if (showUpdates) UpdateDialog(container.updater, onDismiss = { showUpdates = false })
+    if (showSync) DiarySyncDialog(container.diarySync, onDismiss = { showSync = false })
 }
 
 @Composable

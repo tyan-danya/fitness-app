@@ -209,8 +209,8 @@ class NutritionViewModelTest {
         vm.onEditorProteinChange("12,5")
         vm.onEditorFatChange("7")
         vm.onEditorCarbsChange("55")
-        // Без веса порции сохранить нельзя — итог не посчитать
-        assertThat(vm.editor.value!!.canSave).isFalse()
+        // Без веса можно сохранить для дальнейшего расчёта, но итог пока неизвестен.
+        assertThat(vm.editor.value!!.canSave).isTrue()
         assertThat(vm.editor.value!!.totals).isNull()
 
         vm.onEditorServingChange("130")
@@ -340,7 +340,7 @@ class NutritionViewModelTest {
         vm.openAddEditor(MealType.LUNCH)
         vm.onEditorNameChange("Плов с курицей")
         vm.onEditorServingChange("300")
-        assertThat(vm.editor.value!!.canSave).isFalse()
+        assertThat(vm.editor.value!!.canSave).isTrue()
         vm.onEditorEstimateLaterChange(true)
         assertThat(vm.editor.value!!.canSave).isTrue()
         vm.saveEditor()

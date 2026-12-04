@@ -20,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -35,16 +37,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dtyan.fitdiary.data.db.Meal
+import com.dtyan.fitdiary.data.MealMediaStore
 import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.FitButtonKind
@@ -52,7 +53,6 @@ import com.dtyan.fitdiary.ui.common.Format
 import com.dtyan.fitdiary.ui.common.icon
 import com.dtyan.fitdiary.ui.common.pressScale
 import com.dtyan.fitdiary.ui.theme.fitAccents
-import kotlinx.coroutines.launch
 
 /** Колбэки формы приёма пищи — собраны в один объект, чтобы сигнатура шторки не расползалась. */
 data class MealEditorActions(
@@ -70,12 +70,22 @@ data class MealEditorActions(
     val onApplyRecent: (Meal) -> Unit,
     val onSave: () -> Unit,
     val onDismiss: () -> Unit,
+    val onRecord: () -> Unit = {},
+    val onStopRecording: () -> Unit = {},
+    val onPhotoCamera: () -> Unit = {},
+    val onPhotoGallery: () -> Unit = {},
+    val onRemovePhoto: () -> Unit = {},
+    val onRemoveAudio: () -> Unit = {},
+    val onToggleManual: () -> Unit = {},
+    val onTranscribe: () -> Unit = {},
+    val onCancelTranscription: () -> Unit = {},
+    val onAppendTranscript: () -> Unit = {},
 )
 
 /**
  * Нижняя шторка добавления/редактирования приёма пищи — одна форма на оба режима.
- * Порядок: тип приёма → недавнее → название → вес порции → режим ввода («на 100 г» / «вся порция»)
- * → КБЖУ → живой итог порции → расчёт через ИИ / «рассчитать позже» → сохранить.
+ * Quick capture first; optional manual nutrition fields stay in the scrollable body.
+ * Save and its error remain visible below the body, including with the keyboard open.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,21 +94,21 @@ fun MealEditorSheet(
     recent: List<Meal>,
     aiConfigured: Boolean,
     actions: MealEditorActions,
+    mediaStore: MealMediaStore? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
     val per100 = state.basis == EntryBasis.PER_100G
 
     ModalBottomSheet(
-        onDismissRequest = actions.onDismiss,
+        onDismissRequest = { if (!state.saving) actions.onDismiss() },
         sheetState = sheetState,
     ) {
+        Column(Modifier.fillMaxWidth().imePadding()) {
         Column(
-            modifier = Modifier
+            modifier = Modifier.weight(1f, fill = false)
                 .fillMaxWidth()
+                .testTag("meal-editor-fields")
                 .verticalScroll(rememberScrollState())
-                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -117,6 +127,7 @@ fun MealEditorSheet(
             ) {
                 MealType.ORDERED.forEach { type ->
                     FilterChip(
+                        enabled = !state.saving,
                         selected = state.mealType == type,
                         onClick = { actions.onMealTypeChange(type) },
                         label = { Text(type.title) },
@@ -129,7 +140,7 @@ fun MealEditorSheet(
                 }
             }
 
-            if (state.isNew && recent.isNotEmpty()) {
+            if (state.isNew && recent.isNotEmpty() && state.manualExpanded) {
                 MiniSectionLabel(text = "Недавнее")
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(recent, key = { it.id }) { meal ->
@@ -141,14 +152,28 @@ fun MealEditorSheet(
             OutlinedTextField(
                 value = state.name,
                 onValueChange = actions.onNameChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Название") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth().testTag("meal-description"),
+                label = { Text("Что съели?") },
+                placeholder = { Text("Например: тарелка супа, хлеб и чай") },
+                minLines = 2, maxLines = 5,
+                enabled = !state.saving,
+                trailingIcon = { IconButton(onClick = actions.onRecord,
+                    enabled = !state.saving && !state.mediaBusy && !state.recording && state.audioPath == null) {
+                    Icon(Icons.Rounded.Mic, contentDescription = "Записать голосовое описание еды")
+                } },
             )
+
+            MealCaptureMedia(state, mediaStore, actions)
+            Text("Можно сохранить описание, фото или голос. Вес и КБЖУ необязательны.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FitButton(if (state.manualExpanded) "Скрыть вес и КБЖУ" else "Указать вес и КБЖУ вручную",
+                actions.onToggleManual, Modifier.fillMaxWidth(), kind = FitButtonKind.Plain, enabled = !state.saving)
+
+            if (state.manualExpanded) {
 
             OutlinedTextField(
                 value = state.servingText,
+                enabled = !state.saving,
                 onValueChange = actions.onServingChange,
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Вес порции, г") },
@@ -166,12 +191,14 @@ fun MealEditorSheet(
             // Режим ввода: как на упаковке (на 100 г) или сразу итог порции
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
+                    enabled = !state.saving,
                     selected = per100,
                     onClick = { actions.onBasisChange(EntryBasis.PER_100G) },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                     label = { Text("На 100 г") },
                 )
                 SegmentedButton(
+                    enabled = !state.saving,
                     selected = !per100,
                     onClick = { actions.onBasisChange(EntryBasis.TOTAL) },
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
@@ -182,6 +209,7 @@ fun MealEditorSheet(
             // Калории — главное число формы, поэтому вводится крупно
             OutlinedTextField(
                 value = state.caloriesText,
+                enabled = !state.saving,
                 onValueChange = actions.onCaloriesChange,
                 modifier = Modifier.fillMaxWidth(),
                 textStyle = MaterialTheme.typography.headlineSmall,
@@ -194,9 +222,9 @@ fun MealEditorSheet(
                 ),
             )
             val suffix = if (per100) " на 100 г" else ""
-            MacroField(state.proteinText, actions.onProteinChange, "Белки, г$suffix", ImeAction.Next)
-            MacroField(state.fatText, actions.onFatChange, "Жиры, г$suffix", ImeAction.Next)
-            MacroField(state.carbsText, actions.onCarbsChange, "Углеводы, г$suffix", ImeAction.Done)
+            MacroField(state.proteinText, actions.onProteinChange, "Белки, г$suffix", ImeAction.Next, !state.saving)
+            MacroField(state.fatText, actions.onFatChange, "Жиры, г$suffix", ImeAction.Next, !state.saving)
+            MacroField(state.carbsText, actions.onCarbsChange, "Углеводы, г$suffix", ImeAction.Done, !state.saving)
 
             // Живой итог порции — то, что попадёт в дневник
             val totals = state.totals
@@ -222,7 +250,7 @@ fun MealEditorSheet(
             }
 
             // Расчёт через ИИ: кнопка + статус; без ключа ведёт в настройки
-            FitButton(
+            if (aiConfigured) FitButton(
                 text = when {
                     state.estimating -> "Считаем…"
                     aiConfigured -> "Рассчитать через ИИ"
@@ -254,34 +282,32 @@ fun MealEditorSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { actions.onEstimateLaterChange(!state.estimateLater) },
+                    .clickable(enabled = !state.saving) { actions.onEstimateLaterChange(!state.estimateLater) },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Checkbox(checked = state.estimateLater, onCheckedChange = actions.onEstimateLaterChange)
+                Checkbox(checked = state.estimateLater, onCheckedChange = actions.onEstimateLaterChange, enabled = !state.saving)
                 Column {
                     Text("Рассчитать позже", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        text = "Сохранить без КБЖУ и выгрузить в файл для расчёта",
+                        text = "Оставить расчёт на потом",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-
-            FitButton(
-                text = if (state.isNew) "Добавить" else "Сохранить",
-                onClick = {
-                    // Лёгкий «щелчок» — приём записан; затем анимация закрытия и сохранение
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    scope.launch { sheetState.hide() }.invokeOnCompletion { actions.onSave() }
-                },
-                modifier = Modifier.fillMaxWidth().pressScale(),
-                enabled = state.canSave && !state.estimating,
-            )
-            if (!state.canSave && state.name.isNotBlank()) {
-                FitButton("Не знаю КБЖУ — сохранить и рассчитать позже", { actions.onEstimateLaterChange(true) },
-                    Modifier.fillMaxWidth(), kind = FitButtonKind.Plain)
             }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            FitButton(
+                text = if (state.saving) "Сохраняем…" else "Сохранить",
+                onClick = actions.onSave,
+                modifier = Modifier.fillMaxWidth().testTag("meal-editor-save").pressScale(),
+                enabled = state.canSave,
+                loading = state.saving,
+            )
+        }
         }
     }
 }
@@ -338,7 +364,7 @@ private fun RecentMealChip(meal: Meal, onClick: () -> Unit) {
             )
             val p = meal.per100
             Text(
-                text = if (p != null) "${Format.weight(p.kcal)} ккал / 100 г" else "${meal.calories} ккал",
+                text = if (meal.needsEstimate) "КБЖУ не рассчитаны" else if (p != null) "${Format.weight(p.kcal)} ккал / 100 г" else "${meal.calories} ккал",
                 style = MaterialTheme.typography.labelSmall,
             )
         }
@@ -352,9 +378,11 @@ private fun MacroField(
     onValueChange: (String) -> Unit,
     label: String,
     imeAction: ImeAction,
+    enabled: Boolean,
 ) {
     OutlinedTextField(
         value = value,
+        enabled = enabled,
         onValueChange = onValueChange,
         modifier = Modifier.fillMaxWidth(),
         label = { Text(label) },

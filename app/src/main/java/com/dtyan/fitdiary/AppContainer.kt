@@ -2,6 +2,7 @@ package com.dtyan.fitdiary
 
 import android.content.Context
 import com.dtyan.fitdiary.data.PhotoStore
+import com.dtyan.fitdiary.data.MealMediaStore
 import com.dtyan.fitdiary.data.SettingsStore
 import com.dtyan.fitdiary.data.ai.NutritionEstimator
 import com.dtyan.fitdiary.data.db.AppDatabase
@@ -17,6 +18,7 @@ import com.dtyan.fitdiary.data.repo.AndroidActivityClock
 import com.dtyan.fitdiary.data.update.AppUpdater
 import com.dtyan.fitdiary.export.EstimateExchange
 import com.dtyan.fitdiary.export.BackupManager
+import com.dtyan.fitdiary.data.sync.DiarySync
 
 /** Ручной DI-контейнер приложения. */
 class AppContainer(context: Context) {
@@ -27,6 +29,7 @@ class AppContainer(context: Context) {
     val profiles = ProfileRepository(appContext, database.athleteDao())
     val settings: SettingsStore = SettingsStore(appContext, profiles.activeId)
     val photoStore: PhotoStore = PhotoStore(appContext)
+    val mealMediaStore = MealMediaStore(appContext)
     val updater = AppUpdater(appContext)
     val templateRepository = TemplateRepository(database, profiles.activeId)
     val activityRepository = ActivityRepository(database, profiles.activeId, AndroidActivityClock(appContext))
@@ -42,7 +45,7 @@ class AppContainer(context: Context) {
         setDao = database.workoutSetDao(),
         activeAthleteId = profiles.activeId,
     )
-    val nutritionRepository = NutritionRepository(mealDao = database.mealDao(), activeAthleteId = profiles.activeId, database = database)
+    val nutritionRepository = NutritionRepository(mealDao = database.mealDao(), activeAthleteId = profiles.activeId, database = database, mediaStore = mealMediaStore)
     val measurementRepository = MeasurementRepository(dao = database.measurementDao(), activeAthleteId = profiles.activeId)
     val statsRepository = StatsRepository(
         workoutDao = database.workoutDao(),
@@ -55,6 +58,7 @@ class AppContainer(context: Context) {
     val nutritionEstimator = NutritionEstimator(settings = { settings.settings.value })
     val estimateExchange = EstimateExchange(appContext, { settings.diaryId }, { profiles.activeId.value })
     val backupManager = BackupManager(appContext, database, settings)
+    val diarySync = DiarySync(appContext, database, backupManager, settings)
 }
 
 /** Доступ к контейнеру из Compose/классов по Context. */

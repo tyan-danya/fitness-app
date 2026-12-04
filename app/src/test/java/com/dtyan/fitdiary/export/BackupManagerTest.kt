@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.dtyan.fitdiary.MainDispatcherRule
 import com.dtyan.fitdiary.data.SettingsStore
+import com.dtyan.fitdiary.data.MealMediaStore
+import com.dtyan.fitdiary.data.MealMediaFixtures
 import com.dtyan.fitdiary.data.db.*
 import com.dtyan.fitdiary.data.repo.TemplateRepository
 import com.dtyan.fitdiary.data.repo.TemplatePlanItem
@@ -104,6 +106,112 @@ class BackupManagerTest {
             output.putNextEntry(ZipEntry(name)); output.write(value); output.closeEntry()
         } }
         return bytes.toByteArray()
+    }
+
+    private suspend fun attachMealMedia(): Pair<String, String> {
+        val store = MealMediaStore(context)
+        val photoPath = "meal_photos/${UUID.randomUUID()}.jpg"
+        store.fileFor(photoPath).apply { parentFile!!.mkdirs(); writeBytes(photo.readBytes()) }
+        val audio = store.createAudioFile().apply { writeBytes(MealMediaFixtures.wav()) }
+        val audioPath = store.relativePath(audio)
+        val meal = db.mealDao().getByIds(listOf(1), 2).single()
+        db.mealDao().update(meal.copy(calories = 0, proteinG = 0.0, fatG = 0.0, carbsG = 0.0,
+            needsEstimate = true, photoPath = photoPath, audioPath = audioPath, audioDurationMs = 1000))
+        return photoPath to audioPath
+    }
+
+    @Test fun mealPhotosAndVoiceRoundTripRemapPathsAndKeepProfileAndUnknownNutrition() = runTest {
+        seed()
+        val (photoPath, audioPath) = attachMealMedia()
+        // Sharing a file between saved records is legal; a backup carries its bytes once.
+        db.mealDao().insert(db.mealDao().getByIds(listOf(1), 2).single().copy(id = 2, athleteId = 1))
+        manager.writeArchive(archive)
+        assertThat(entries(archive).keys).containsAtLeast(photoPath, audioPath)
+        val preview = manager.inspectArchive(archive.inputStream())
+        assertThat(preview.photos).isEqualTo(2) // Exercise + meal photo.
+        assertThat(preview.audioNotes).isEqualTo(1)
+        manager.restoreBackup(preview)
+        val restored = db.mealDao().getByIds(listOf(1), 2).single()
+        val other = db.mealDao().getByIds(listOf(2), 1).single()
+        assertThat(restored.photoPath).isNotEqualTo(photoPath)
+        assertThat(restored.audioPath).isNotEqualTo(audioPath)
+        assertThat(other.photoPath).isEqualTo(restored.photoPath)
+        assertThat(other.audioPath).isEqualTo(restored.audioPath)
+        assertThat(restored.needsEstimate).isTrue()
+        assertThat(restored.servingG).isNull()
+        assertThat(restored.audioDurationMs).isEqualTo(1000L)
+        val store = MealMediaStore(context)
+        assertThat(store.fileFor(restored.photoPath!!).readBytes()).isEqualTo(photo.readBytes())
+        assertThat(store.fileFor(restored.audioPath!!).readBytes()).isEqualTo(MealMediaFixtures.wav())
+        manager.writeArchive(archive) // The result itself must stay portable.
+        manager.discard(manager.inspectArchive(archive.inputStream()))
+    }
+
+    @Test fun version10BackupWithoutMealAttachmentsKeepsExistingDiary() = runTest {
+        seed()
+        db.workoutDao().setKindForAthlete(1, WorkoutKind.MORNING, 2)
+        manager.writeArchive(archive)
+        val content = entries(archive)
+        val root = Json.parseToJsonElement(content.getValue("diary.json").decodeToString()).jsonObject
+        val legacy = JsonObject(root + mapOf("schemaVersion" to JsonPrimitive(10), "tables" to JsonObject(preSchema11Tables(root))))
+        manager.restoreBackup(manager.inspectArchive(ByteArrayInputStream(zip(content + ("diary.json" to legacy.toString().toByteArray())))))
+        val meal = db.mealDao().getByIds(listOf(1), 2).single()
+        assertThat(meal.name).isEqualTo("Saved meal")
+        assertThat(meal.photoPath).isNull()
+        assertThat(meal.audioPath).isNull()
+        assertThat(meal.audioDurationMs).isNull()
+        assertThat(db.workoutDao().getById(1)!!.kind).isEqualTo(WorkoutKind.MORNING)
+    }
+
+    @Test fun malformedOrMissingVoiceIsRejectedBeforeAnyDiaryChange() = runTest {
+        seed()
+        val (_, audioPath) = attachMealMedia()
+        manager.writeArchive(archive)
+        val original = entries(archive)
+        val before = db.mealDao().getAllOnce(2)
+        val settingsBefore = settings.exportSafeSettings()
+        listOf(original - audioPath, original + (audioPath to byteArrayOf(1, 2, 3)),
+            original + (audioPath to MealMediaFixtures.wav().apply { this[22] = 2 })).forEach { bad ->
+            assertThat(runCatching { manager.inspectArchive(ByteArrayInputStream(zip(bad))) }.isFailure).isTrue()
+            assertThat(db.mealDao().getAllOnce(2)).isEqualTo(before)
+            assertThat(settings.exportSafeSettings()).isEqualTo(settingsBefore)
+        }
+        assertThat(runCatching { manager.inspectArchive(ByteArrayInputStream(zip(original +
+            ("meal_audio/../outside.wav" to MealMediaFixtures.wav())))) }.isFailure).isTrue()
+    }
+
+    @Test fun mismatchedVoiceDurationAndForeignPhotoPathRejectBeforeRestore() = runTest {
+        seed(); attachMealMedia(); manager.writeArchive(archive)
+        val original = entries(archive)
+        val root = Json.parseToJsonElement(original.getValue("diary.json").decodeToString()).jsonObject
+        val tables = root.getValue("tables").jsonObject
+        val meal = tables.getValue("meals").jsonArray.single().jsonObject
+        listOf(meal + ("audioDurationMs" to JsonPrimitive(9000)),
+            meal + ("photoPath" to JsonPrimitive("exercise_photos/${photo.name}"))).forEach { fields ->
+            val bad = JsonObject(root + ("tables" to JsonObject(tables +
+                ("meals" to JsonArray(listOf(JsonObject(fields)))))))
+            assertThat(runCatching { manager.inspectArchive(ByteArrayInputStream(zip(original +
+                ("diary.json" to bad.toString().toByteArray())))) }.isFailure).isTrue()
+        }
+        assertThat(db.mealDao().getAllOnce(2).single().name).isEqualTo("Saved meal")
+    }
+
+    @Test fun stagedVoiceTamperingFailsBeforeMutationAndDatabaseFailurePreservesOriginalMedia() = runTest {
+        seed()
+        val (photoPath, audioPath) = attachMealMedia()
+        manager.writeArchive(archive)
+        val preview = manager.inspectArchive(archive.inputStream())
+        File(preview.staging, audioPath).writeBytes(byteArrayOf(1))
+        assertThat(runCatching { manager.restoreBackup(preview) }.isFailure).isTrue()
+        manager.discard(preview)
+        val valid = manager.inspectArchive(archive.inputStream())
+        db.openHelper.writableDatabase.execSQL("CREATE TEMP TRIGGER reject_meal_restore BEFORE INSERT ON meals BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
+        assertThat(runCatching { manager.restoreBackup(valid) }.isFailure).isTrue()
+        assertThat(db.mealDao().getAllOnce(2).single().audioPath).isEqualTo(audioPath)
+        val store = MealMediaStore(context)
+        assertThat(store.fileFor(photoPath).readBytes()).isEqualTo(photo.readBytes())
+        assertThat(store.validateAudio(store.fileFor(audioPath))).isEqualTo(1000L)
+        manager.discard(valid)
     }
 
     @Test fun roundTripRestoresAllProfilesActiveWorkoutPlanMeasurementsPhotosAndSafeSettings() = runTest {
@@ -435,12 +543,19 @@ class BackupManagerTest {
         }
 
     private fun preSchema10Tables(document: JsonObject): Map<String, JsonElement> =
-        document["tables"]!!.jsonObject.mapValues { (table, rows) ->
+        preSchema11Tables(document).mapValues { (table, rows) ->
             when (table) {
                 "workouts" -> JsonArray(rows.jsonArray.map { JsonObject(it.jsonObject - "kind") })
                 "activity_entries" -> JsonArray(rows.jsonArray.map { JsonObject(it.jsonObject - "workoutId") })
                 else -> rows
             }
+        }
+
+    private fun preSchema11Tables(document: JsonObject): Map<String, JsonElement> =
+        document.getValue("tables").jsonObject.mapValues { (table, rows) ->
+            if (table != "meals") rows else JsonArray(rows.jsonArray.map {
+                JsonObject(it.jsonObject - setOf("photoPath", "audioPath", "audioDurationMs"))
+            })
         }
 
     private fun dislikeRow(athleteId: Long, exerciseId: Long, createdAt: Long) = buildJsonObject {
@@ -542,7 +657,7 @@ class BackupManagerTest {
         db.exerciseDao().insertFavorite(FavoriteExercise(2, 1, 2000))
         manager.writeArchive(archive)
         val document = Json.parseToJsonElement(entries(archive).getValue("diary.json").toString(Charsets.UTF_8)).jsonObject
-        assertThat(document["schemaVersion"]!!.jsonPrimitive.int).isEqualTo(10)
+        assertThat(document["schemaVersion"]!!.jsonPrimitive.int).isEqualTo(11)
         // Deterministic snapshot order: athleteId, exerciseId.
         assertThat(document["tables"]!!.jsonObject.getValue("favorite_exercises").jsonArray.map {
             it.jsonObject["athleteId"]!!.jsonPrimitive.long to it.jsonObject["exerciseId"]!!.jsonPrimitive.long

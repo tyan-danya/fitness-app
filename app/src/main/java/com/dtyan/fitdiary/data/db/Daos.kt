@@ -460,7 +460,7 @@ interface MealDao {
     @Query("SELECT DISTINCT epochDay FROM meals WHERE athleteId = :athleteId AND epochDay BETWEEN :fromDay AND :toDay")
     suspend fun daysWithMeals(fromDay: Long, toDay: Long, athleteId: Long = 1L): List<Long>
     @Query("""SELECT epochDay, SUM(calories) AS calories, SUM(proteinG) AS proteinG, SUM(fatG) AS fatG, SUM(carbsG) AS carbsG
-           FROM meals WHERE athleteId = :athleteId AND epochDay BETWEEN :fromDay AND :toDay GROUP BY epochDay ORDER BY epochDay""")
+           FROM meals WHERE athleteId = :athleteId AND needsEstimate = 0 AND epochDay BETWEEN :fromDay AND :toDay GROUP BY epochDay ORDER BY epochDay""")
     suspend fun dailyTotals(fromDay: Long, toDay: Long, athleteId: Long = 1L): List<DayNutritionTotal>
     @Query("SELECT * FROM meals WHERE athleteId = :athleteId ORDER BY timestamp, id")
     suspend fun getAllOnce(athleteId: Long = 1L): List<Meal>

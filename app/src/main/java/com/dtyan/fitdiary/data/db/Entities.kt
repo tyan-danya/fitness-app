@@ -107,6 +107,10 @@ data class Meal(
     @ColumnInfo(defaultValue = "0")
     val needsEstimate: Boolean = false,
     @ColumnInfo(defaultValue = "1") val athleteId: Long = 1L,
+    /** Private meal attachments, relative to filesDir; never remote URLs. */
+    val photoPath: String? = null,
+    val audioPath: String? = null,
+    val audioDurationMs: Long? = null,
 ) {
     /** Значения на 100 г, если приём вводился в этом режиме. */
     val per100: Per100?

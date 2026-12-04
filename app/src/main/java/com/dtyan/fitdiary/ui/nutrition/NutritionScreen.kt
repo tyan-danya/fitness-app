@@ -1,5 +1,7 @@
 package com.dtyan.fitdiary.ui.nutrition
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -48,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,9 +75,15 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.ContextCompat
 import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.data.SettingsStore
+import com.dtyan.fitdiary.data.audio.OfflineMealTranscriber
 import com.dtyan.fitdiary.data.db.Meal
 import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.ui.common.DaySwitcher
@@ -95,6 +104,7 @@ import com.dtyan.fitdiary.ui.common.StatusPill
 import com.dtyan.fitdiary.ui.common.TabHeader
 import com.dtyan.fitdiary.ui.common.icon
 import com.dtyan.fitdiary.ui.common.pressScale
+import com.dtyan.fitdiary.ui.common.rememberPhotoPicker
 import com.dtyan.fitdiary.ui.theme.fitAccents
 import kotlinx.coroutines.delay
 import java.time.LocalDate
@@ -123,6 +133,9 @@ fun NutritionScreen() = FitSectionScope(FitSection.NUTRITION) {
             settingsStore = container.settings,
             estimator = container.nutritionEstimator,
             exchange = container.estimateExchange,
+            mediaStore = container.mealMediaStore,
+            savedState = createSavedStateHandle(),
+            transcriber = OfflineMealTranscriber(context.applicationContext),
         )
     }
 
@@ -139,6 +152,39 @@ fun NutritionScreen() = FitSectionScope(FitSection.NUTRITION) {
     var aiDialogOpen by rememberSaveable { mutableStateOf(false) }
     // id приёма, для которого открыт диалог удаления; -1 — диалог закрыт
     var deleteMealId by rememberSaveable { mutableStateOf(-1L) }
+    var pendingVoiceDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPhotoDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val draft = pendingVoiceDraft
+        pendingVoiceDraft = null
+        if (draft != null) {
+            if (granted) vm.startRecording(draft)
+            else vm.showCaptureError(draft, "Нет доступа к микрофону. Можно ввести описание или добавить фото.")
+        }
+    }
+    val photos = rememberPhotoPicker { uri ->
+        val draft = pendingPhotoDraft
+        pendingPhotoDraft = null
+        if (draft != null) vm.importPhoto(uri, draft)
+    }
+    fun launchPhoto(camera: Boolean) {
+        val draft = vm.captureDraftId() ?: return
+        pendingPhotoDraft = draft
+        try { if (camera) photos.launchCamera() else photos.launchGallery() }
+        catch (_: Exception) {
+            pendingPhotoDraft = null
+            vm.showCaptureError(draft, "Не удалось открыть фото. Попробуйте другой способ.")
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(vm, lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) {
+            vm.stopRecording()
+            vm.cancelTranscription()
+        } }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); vm.stopRecording(); vm.cancelTranscription() }
+    }
 
     val snackbar = remember { SnackbarHostState() }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -274,6 +320,7 @@ fun NutritionScreen() = FitSectionScope(FitSection.NUTRITION) {
             state = state,
             recent = recent,
             aiConfigured = settings.aiConfigured,
+            mediaStore = container.mealMediaStore,
             actions = MealEditorActions(
                 onNameChange = vm::onEditorNameChange,
                 onMealTypeChange = vm::onEditorMealTypeChange,
@@ -289,6 +336,27 @@ fun NutritionScreen() = FitSectionScope(FitSection.NUTRITION) {
                 onApplyRecent = vm::applyRecent,
                 onSave = vm::saveEditor,
                 onDismiss = vm::closeEditor,
+                onRecord = {
+                    val draft = vm.captureDraftId()
+                    if (draft != null) {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            vm.startRecording(draft)
+                        } else {
+                            pendingVoiceDraft = draft
+                            try { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
+                            catch (_: Exception) { pendingVoiceDraft = null; vm.showCaptureError(draft, "Не удалось запросить доступ к микрофону") }
+                        }
+                    }
+                },
+                onStopRecording = vm::stopRecording,
+                onPhotoCamera = { launchPhoto(true) },
+                onPhotoGallery = { launchPhoto(false) },
+                onRemovePhoto = vm::removePhoto,
+                onRemoveAudio = vm::removeAudio,
+                onToggleManual = vm::toggleManual,
+                onTranscribe = vm::transcribeAudio,
+                onCancelTranscription = vm::cancelTranscription,
+                onAppendTranscript = vm::appendTranscript,
             ),
         )
     }
@@ -499,7 +567,11 @@ private fun MealSectionHeader(
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = if (section.meals.isEmpty()) "—" else "${formatKcal(section.calories)} ккал",
+                text = when {
+                    section.meals.isEmpty() -> "—"
+                    section.meals.all { it.needsEstimate } -> "без расчёта"
+                    else -> "${formatKcal(section.calories)} ккал" + if (section.meals.any { it.needsEstimate }) " + ?" else ""
+                },
                 style = MaterialTheme.typography.labelLarge,
                 color = if (section.meals.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else accents.nutrition,
             )
@@ -548,10 +620,12 @@ private fun EmptySectionHint(
  */
 @Composable
 private fun DaySummaryCard(meals: List<Meal>, settings: SettingsStore.Settings, onGoals: () -> Unit) {
-    val calories = meals.sumOf { it.calories }
-    val protein = meals.sumOf { it.proteinG }
-    val fat = meals.sumOf { it.fatG }
-    val carbs = meals.sumOf { it.carbsG }
+    val calculated = meals.filterNot { it.needsEstimate }
+    val pending = meals.size - calculated.size
+    val calories = calculated.sumOf { it.calories }
+    val protein = calculated.sumOf { it.proteinG }
+    val fat = calculated.sumOf { it.fatG }
+    val carbs = calculated.sumOf { it.carbsG }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -559,6 +633,11 @@ private fun DaySummaryCard(meals: List<Meal>, settings: SettingsStore.Settings, 
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column {
+            if (pending > 0) Text("Итог неполный: без расчёта $pending ${Format.plural(pending, "приём", "приёма", "приёмов")}",
+                Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp), style = MaterialTheme.typography.labelLarge)
+            if (pending > 0 && calculated.isEmpty()) {
+                Text("КБЖУ пока не рассчитаны", Modifier.padding(20.dp), style = MaterialTheme.typography.titleMedium)
+            } else {
             Row(
                 modifier = Modifier.padding(20.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -573,6 +652,7 @@ private fun DaySummaryCard(meals: List<Meal>, settings: SettingsStore.Settings, 
                     MacroBar("Жиры", fat, settings.fatGoalG, fitAccents.fat)
                     MacroBar("Углеводы", carbs, settings.carbGoalG, fitAccents.carbs)
                 }
+            }
             }
             FitButton("Цели на день", onGoals, Modifier.padding(start = 8.dp, bottom = 8.dp), kind = FitButtonKind.Plain,
                 compact = true, icon = Icons.Rounded.Tune)
@@ -630,7 +710,7 @@ private fun CalorieRing(calories: Int, goal: Int) {
     }
 }
 
-/** Полоска одного макронутриента: цветная точка + «Белки … 120/150 г» + тонкий прогресс своим цветом. */
+/** Label above its value keeps both readable beside the calorie ring on narrow screens. */
 @Composable
 private fun MacroBar(
     label: String,
@@ -656,15 +736,15 @@ private fun MacroBar(
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = "${Format.weight(valueG)}/$goalG г",
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-            )
         }
+        Text(
+            text = "${Format.weight(valueG)}/$goalG г",
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+        )
         val fraction by animateFloatAsState(
             targetValue = (valueG / goalG.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f),
             label = "macroProgress",
@@ -730,9 +810,13 @@ private fun MealCard(
                 Text(
                     text = meal.servingG?.let { "${meal.name} · ${Format.weight(it)} г" } ?: meal.name,
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val attachments = listOfNotNull("Фото".takeIf { meal.photoPath != null },
+                    meal.audioDurationMs?.let { "Аудио ${audioTime(it)}" }).joinToString(" · ")
+                if (attachments.isNotEmpty()) Text(attachments, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (meal.needsEstimate) {
                     StatusPill("ждёт расчёта КБЖУ", icon = Icons.Rounded.HourglassTop)
                 } else {

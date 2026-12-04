@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -200,7 +201,8 @@ fun FitFab(text: String, icon: ImageVector, onClick: () -> Unit, modifier: Modif
     val colors = sectionColors()
     ExtendedFloatingActionButton(
         onClick = onClick,
-        modifier = modifier.pressScale(),
+        // Material's animated label clears its child semantics; keep the action named for TalkBack.
+        modifier = modifier.pressScale().semantics { contentDescription = text },
         containerColor = colors.accent,
         contentColor = colors.onAccent,
         icon = { Icon(icon, contentDescription = null) },

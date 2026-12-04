@@ -50,7 +50,7 @@ fun BackupDialog(onDismiss: () -> Unit, onRestored: () -> Unit) {
             scope.launch {
                 busy = true; error = null
                 try {
-                    manager.restoreBackup(selected)
+                    container.diarySync.restoreLocally { manager.restoreBackup(selected) }
                     container.profiles.refreshSelection()
                     preview = null
                     onRestored()
@@ -69,7 +69,7 @@ fun BackupDialog(onDismiss: () -> Unit, onRestored: () -> Unit) {
             title = { Text("Резервные копии") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Копия содержит все профили, тренировки, программы, записанную активность, цели, питание, замеры, каталог и фото. API-ключ и настройки подключения ИИ в неё не входят.")
+                    Text("Копия содержит все профили, тренировки, программы, записанную активность, цели, питание, замеры, каталог, фото и голосовые записи. Пароли, API-ключи и настройки подключения в неё не входят.")
                     Text("Перед копированием сохраните результат секундомера. Незавершённый замер времени в копию не входит.",
                         style = MaterialTheme.typography.bodySmall)
                     FitButton("Сохранить копию", {

@@ -17,6 +17,7 @@ class FitDiaryApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.updater.schedule()
+        container.diarySync.start()
         // Будильник напоминания о замерах переставляем при каждом старте процесса — дёшево и надёжно
         MeasurementReminder.ensureChannel(this)
         applicationScope.launch {

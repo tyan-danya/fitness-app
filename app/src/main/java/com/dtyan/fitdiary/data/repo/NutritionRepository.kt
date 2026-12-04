@@ -4,6 +4,7 @@ import com.dtyan.fitdiary.data.db.DayNutritionTotal
 import com.dtyan.fitdiary.data.db.Meal
 import com.dtyan.fitdiary.data.db.MealDao
 import com.dtyan.fitdiary.data.db.AppDatabase
+import com.dtyan.fitdiary.data.MealMediaStore
 import androidx.room.withTransaction
 import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.domain.Per100
@@ -14,12 +15,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NutritionRepository(
     private val mealDao: MealDao,
     val activeAthleteId: StateFlow<Long> = MutableStateFlow(1L),
     private val database: AppDatabase? = null,
+    private val mediaStore: MealMediaStore? = null,
 ) {
     val currentAthleteId: Long get() = activeAthleteId.value
     fun observeAllMeals(): Flow<List<Meal>> = activeAthleteId.flatMapLatest { mealDao.observeAll(it) }
@@ -43,8 +48,11 @@ class NutritionRepository(
         per100: Per100? = null,
         needsEstimate: Boolean = false,
         athleteId: Long = currentAthleteId,
-    ): Long = mealDao.insert(
-        Meal(
+        photoPath: String? = null,
+        audioPath: String? = null,
+        audioDurationMs: Long? = null,
+    ): Long {
+        val meal = Meal(
             epochDay = epochDay,
             timestamp = timestamp,
             name = name.trim(),
@@ -60,14 +68,72 @@ class NutritionRepository(
             carbsPer100 = per100?.carbsG,
             needsEstimate = needsEstimate,
             athleteId = athleteId,
+            photoPath = photoPath,
+            audioPath = audioPath,
+            audioDurationMs = audioDurationMs,
         )
-    )
+        return inTransaction {
+            validateAttachments(meal)
+            mealDao.insert(meal)
+        }
+    }
+
+    suspend fun getMeal(id: Long, athleteId: Long = currentAthleteId): Meal? =
+        mealDao.getByIds(listOf(id), athleteId).firstOrNull()
 
     suspend fun updateMeal(meal: Meal, athleteId: Long = currentAthleteId) {
-        if (meal.athleteId == athleteId && mealDao.getByIds(listOf(meal.id), athleteId).isNotEmpty()) mealDao.update(meal)
+        require(meal.athleteId == athleteId) { "Приём пищи принадлежит другому профилю" }
+        val previous = inTransaction {
+            val old = requireNotNull(getMeal(meal.id, athleteId)) { "Приём пищи уже удалён" }
+            validateAttachments(meal)
+            mealDao.update(meal)
+            old
+        }
+        cleanupUnreferenced(listOfNotNull(previous.photoPath, previous.audioPath) - listOfNotNull(meal.photoPath, meal.audioPath).toSet())
     }
     suspend fun deleteMeal(meal: Meal, athleteId: Long = currentAthleteId) {
-        if (meal.athleteId == athleteId && mealDao.getByIds(listOf(meal.id), athleteId).isNotEmpty()) mealDao.delete(meal)
+        if (meal.athleteId != athleteId) return
+        val previous = inTransaction {
+            val old = getMeal(meal.id, athleteId) ?: return@inTransaction null
+            mealDao.delete(old)
+            old
+        } ?: return
+        cleanupUnreferenced(listOfNotNull(previous.photoPath, previous.audioPath))
+    }
+
+    private suspend fun validateAttachments(meal: Meal) {
+        MealMediaStore.validateMetadata(meal.photoPath, meal.audioPath, meal.audioDurationMs)
+        val store = mediaStore ?: return
+        if (meal.photoPath == null && meal.audioPath == null) return
+        withContext(Dispatchers.IO) {
+            meal.photoPath?.let { MealMediaStore.validatePhotoFile(store.fileFor(it)) }
+            meal.audioPath?.let { store.validateAudio(store.fileFor(it), meal.audioDurationMs) }
+        }
+    }
+
+    private suspend fun <T> inTransaction(block: suspend () -> T): T =
+        if (database != null) database.withTransaction(block) else block()
+
+    /** A restored editor may still list files from a save committed just before process death. */
+    suspend fun discardDraftMedia(paths: List<String>) = cleanupUnreferenced(paths)
+
+    private suspend fun cleanupUnreferenced(paths: List<String>) {
+        if (paths.isEmpty()) return
+        val store = mediaStore ?: return
+        val db = database ?: return // Never guess about references in other profiles.
+        withContext(Dispatchers.IO + NonCancellable) {
+            for (path in paths.distinct()) {
+                // A committed save/delete must not be reported as failed just because file cleanup failed.
+                runCatching {
+                    db.withTransaction {
+                        val referenced = db.openHelper.readableDatabase.query(
+                            "SELECT 1 FROM meals WHERE photoPath = ? OR audioPath = ? LIMIT 1", arrayOf(path, path),
+                        ).use { it.moveToFirst() }
+                        if (!referenced) store.delete(path)
+                    }
+                }
+            }
+        }
     }
 
     /** Перенос приёма в другую группу (перетаскивание на экране). */
@@ -122,7 +188,8 @@ class NutritionRepository(
         fun fingerprint(meal: Meal): String {
             val fields = listOf(meal.id, meal.athleteId, meal.epochDay, meal.timestamp, meal.name,
                 meal.calories, meal.proteinG, meal.fatG, meal.carbsG, meal.mealType.name, meal.servingG,
-                meal.caloriesPer100, meal.proteinPer100, meal.fatPer100, meal.carbsPer100, meal.needsEstimate)
+                meal.caloriesPer100, meal.proteinPer100, meal.fatPer100, meal.carbsPer100, meal.needsEstimate,
+                meal.photoPath, meal.audioPath, meal.audioDurationMs)
             val text = fields.joinToString("") { value -> value.toString().let { "${it.length}:$it" } }
             return MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }

@@ -3,7 +3,14 @@ package com.dtyan.fitdiary.ui.nutrition
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.dtyan.fitdiary.data.MealMediaStore
+import com.dtyan.fitdiary.data.audio.MealAudioRecorder
+import com.dtyan.fitdiary.data.audio.MealAudioTranscriber
+import com.dtyan.fitdiary.data.audio.MealTranscription
+import com.dtyan.fitdiary.data.audio.PcmMealAudioRecorder
+import com.dtyan.fitdiary.data.audio.WavPcm
 import com.dtyan.fitdiary.data.SettingsStore
 import com.dtyan.fitdiary.data.ai.EstimateException
 import com.dtyan.fitdiary.data.ai.NutritionEstimator
@@ -30,6 +37,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.roundToInt
@@ -54,6 +65,21 @@ data class MealEditorState(
     val estimateError: String? = null,
     /** Комментарий ИИ к оценке — показывается под полями. */
     val estimateNote: String? = null,
+    val photoPath: String? = null,
+    val audioPath: String? = null,
+    val audioDurationMs: Long? = null,
+    val recording: Boolean = false,
+    val mediaBusy: Boolean = false,
+    val saving: Boolean = false,
+    val error: String? = null,
+    val manualExpanded: Boolean = false,
+    val draftId: String = UUID.randomUUID().toString(),
+    val ownerId: Long? = null,
+    val epochDay: Long? = null,
+    val createdMedia: List<String> = emptyList(),
+    val transcribing: Boolean = false,
+    val transcript: String? = null,
+    val transcriptionMessage: String? = null,
 ) {
     val isNew: Boolean get() = editing == null
 
@@ -95,11 +121,14 @@ data class MealEditorState(
             }
         }
 
-    /** Без КБЖУ сохранить можно только с пометкой «рассчитать позже». */
-    val canSave: Boolean get() = name.isNotBlank() && (estimateLater || totals != null)
+    /** Missing nutrition values are saved as pending, without requiring extra taps. */
+    val canSave: Boolean get() = (name.isNotBlank() || photoPath != null || audioPath != null) &&
+        !recording && !mediaBusy && !saving &&
+        (servingText.isBlank() || servingValid) &&
+        listOf(caloriesText, proteinText, fatText, carbsText).all { it.isBlank() || parseNumber(it)?.let { n -> n >= 0 } == true }
 
     /** Кнопка ИИ активна, когда есть название и запрос ещё не идёт. */
-    val canEstimate: Boolean get() = name.isNotBlank() && !estimating
+    val canEstimate: Boolean get() = name.isNotBlank() && !estimating && !saving && !recording && !mediaBusy && !transcribing
 
     companion object {
         /** Терпимый парсинг: запятая приравнивается к точке, пустое поле = null. */
@@ -109,7 +138,7 @@ data class MealEditorState(
 
 /** Группа приёмов одного типа с итогом калорий — секция списка на экране. */
 data class MealSection(val type: MealType, val meals: List<Meal>) {
-    val calories: Int get() = meals.sumOf { it.calories }
+    val calories: Int get() = meals.filterNot { it.needsEstimate }.sumOf { it.calories }
 }
 
 /** Все четыре секции в фиксированном порядке (пустые тоже — в них можно перетащить приём). */
@@ -129,11 +158,16 @@ class NutritionViewModel(
     private val settingsStore: SettingsStore,
     private val estimator: NutritionEstimator? = null,
     private val exchange: EstimateExchange? = null,
+    private val mediaStore: MealMediaStore? = null,
+    private val savedState: SavedStateHandle = SavedStateHandle(),
+    private val recorderFactory: () -> MealAudioRecorder = { PcmMealAudioRecorder() },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val transcriber: MealAudioTranscriber? = null,
 ) : ViewModel() {
 
     val settings: StateFlow<SettingsStore.Settings> = settingsStore.settings
 
-    private val _selectedDay = MutableStateFlow(LocalDate.now())
+    private val _selectedDay = MutableStateFlow(savedState.get<Long>("mealDay")?.let(LocalDate::ofEpochDay) ?: LocalDate.now())
     val selectedDay: StateFlow<LocalDate> = _selectedDay.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -148,11 +182,19 @@ class NutritionViewModel(
     private val _recent = MutableStateFlow<List<Meal>>(emptyList())
     val recent: StateFlow<List<Meal>> = _recent.asStateFlow()
 
-    private val _editor = MutableStateFlow<MealEditorState?>(null)
+    private val _editor = MutableStateFlow(MealDraftCodec.decode(savedState["mealDraft"])?.takeIf { it.ownerId == repo.currentAthleteId })
     val editor: StateFlow<MealEditorState?> = _editor.asStateFlow()
     private var editorGeneration = 0L
     private var estimateJob: Job? = null
-    private var editorAthleteId = repo.currentAthleteId
+    private var editorAthleteId = _editor.value?.ownerId ?: repo.currentAthleteId
+    private var recorder: MealAudioRecorder? = null
+    private var recordingJob: Job? = null
+    private var transcriptionJob: Job? = null
+    private var transcriptionGeneration = 0L
+
+    private fun persistDraft() { savedState["mealDraft"] = _editor.value?.let(MealDraftCodec::encode) }
+    private fun ownsDraft(id: String, owner: Long) = _editor.value?.draftId == id &&
+        editorAthleteId == owner && repo.currentAthleteId == owner
 
     private fun invalidateEstimate() {
         editorGeneration++
@@ -172,6 +214,18 @@ class NutritionViewModel(
     val importPreview: StateFlow<ImportPreview?> = _importPreview.asStateFlow()
 
     init {
+        viewModelScope.launch { _editor.collect { persistDraft() } }
+        _editor.value?.takeIf { it.recording }?.let { draft ->
+            _editor.value = draft.copy(recording = false, mediaBusy = true)
+            viewModelScope.launch {
+                val recovered = runCatching { withContext(ioDispatcher) { WavPcm.recover(requireNotNull(mediaStore).fileFor(requireNotNull(draft.audioPath))) } }
+                if (ownsDraft(draft.draftId, requireNotNull(draft.ownerId))) {
+                    _editor.update { it?.copy(mediaBusy = false, audioDurationMs = recovered.getOrNull(),
+                        audioPath = draft.audioPath.takeIf { recovered.isSuccess },
+                        error = if (recovered.isSuccess) "Запись восстановлена. Можно прослушать и сохранить." else "Запись прервалась. Запишите ещё раз.") }
+                }
+            }
+        }
         val initialAthlete = repo.currentAthleteId
         viewModelScope.launch {
             var selected = initialAthlete
@@ -208,21 +262,25 @@ class NutritionViewModel(
 
     // --- Выбранный день ---
 
-    fun shiftDay(deltaDays: Long) = _selectedDay.update { it.plusDays(deltaDays) }
+    fun shiftDay(deltaDays: Long) { _selectedDay.update { it.plusDays(deltaDays) }; savedState["mealDay"] = _selectedDay.value.toEpochDay() }
 
     fun resetToToday() {
         _selectedDay.value = LocalDate.now()
+        savedState["mealDay"] = _selectedDay.value.toEpochDay()
     }
 
     // --- Форма приёма пищи ---
 
     /** Новый приём. type == null — определить по времени (для не-сегодня — полдень → обед). */
     fun openAddEditor(type: MealType? = null) {
+        if (_editor.value?.saving == true) return
+        closeEditor()
         invalidateEstimate()
         editorAthleteId = repo.currentAthleteId
         val day = _selectedDay.value
         _editor.value = MealEditorState(
             mealType = type ?: MealType.forTimestamp(newMealTimestamp(day)),
+            ownerId = editorAthleteId, epochDay = day.toEpochDay(),
         )
         _recent.value = emptyList()
         val owner = editorAthleteId
@@ -233,28 +291,152 @@ class NutritionViewModel(
     }
 
     fun openEditEditor(meal: Meal) {
+        if (_editor.value?.saving == true) return
         if (meal.athleteId != repo.currentAthleteId) return
+        closeEditor()
         invalidateEstimate()
         editorAthleteId = meal.athleteId
-        _editor.value = MealEditorState(editing = meal, mealType = meal.mealType).withValuesOf(meal)
+        _editor.value = MealEditorState(editing = meal, mealType = meal.mealType,
+            photoPath = meal.photoPath, audioPath = meal.audioPath, audioDurationMs = meal.audioDurationMs,
+            ownerId = meal.athleteId, epochDay = meal.epochDay, manualExpanded = !meal.needsEstimate).withValuesOf(meal)
     }
 
     fun closeEditor() {
+        if (_editor.value?.saving == true) return
+        cancelTranscription()
+        stopRecording()
+        val discarded = _editor.value?.createdMedia.orEmpty()
+        val closingJob = recordingJob
         invalidateEstimate()
         _editor.value = null
+        savedState["mealDraft"] = null
+        viewModelScope.launch {
+            closingJob?.join()
+            repo.discardDraftMedia(discarded)
+        }
     }
 
     fun onEditorNameChange(value: String) {
         invalidateEstimate()
-        _editor.update { it?.copy(name = value, estimateError = null) }
+        if (_editor.value?.saving == true) return
+        _editor.update { it?.copy(name = value, estimateError = null, error = null) }
     }
-    fun onEditorMealTypeChange(type: MealType) = _editor.update { it?.copy(mealType = type) }
-    fun onEditorServingChange(value: String) = _editor.update { it?.copy(servingText = value) }
-    fun onEditorCaloriesChange(value: String) { invalidateEstimate(); _editor.update { it?.copy(caloriesText = value) } }
-    fun onEditorProteinChange(value: String) { invalidateEstimate(); _editor.update { it?.copy(proteinText = value) } }
-    fun onEditorFatChange(value: String) { invalidateEstimate(); _editor.update { it?.copy(fatText = value) } }
-    fun onEditorCarbsChange(value: String) { invalidateEstimate(); _editor.update { it?.copy(carbsText = value) } }
-    fun onEditorEstimateLaterChange(value: Boolean) = _editor.update { it?.copy(estimateLater = value) }
+    private fun changeDraft(change: (MealEditorState) -> MealEditorState) {
+        _editor.update { if (it == null || it.saving) it else change(it).copy(error = null) }
+    }
+    fun onEditorMealTypeChange(type: MealType) = changeDraft { it.copy(mealType = type) }
+    fun onEditorServingChange(value: String) = changeDraft { it.copy(servingText = value) }
+    fun onEditorCaloriesChange(value: String) { invalidateEstimate(); changeDraft { it.copy(caloriesText = value) } }
+    fun onEditorProteinChange(value: String) { invalidateEstimate(); changeDraft { it.copy(proteinText = value) } }
+    fun onEditorFatChange(value: String) { invalidateEstimate(); changeDraft { it.copy(fatText = value) } }
+    fun onEditorCarbsChange(value: String) { invalidateEstimate(); changeDraft { it.copy(carbsText = value) } }
+    fun onEditorEstimateLaterChange(value: Boolean) = changeDraft { it.copy(estimateLater = value) }
+    fun toggleManual() = changeDraft { it.copy(manualExpanded = !it.manualExpanded) }
+    fun captureDraftId(): String? {
+        persistDraft()
+        return _editor.value?.takeUnless { it.saving || it.mediaBusy || it.recording }?.draftId
+    }
+    fun showCaptureError(id: String?, message: String) { if (_editor.value?.draftId == id) _editor.update { it?.copy(error = message) } }
+
+    fun importPhoto(uri: Uri, draftId: String) {
+        val draft = _editor.value ?: return
+        val owner = editorAthleteId
+        val store = mediaStore ?: return
+        if (!ownsDraft(draftId, owner) || draft.saving || draft.recording || draft.mediaBusy) return
+        _editor.update { it?.copy(mediaBusy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val path = store.importPhoto(uri)
+                if (!ownsDraft(draftId, owner)) { repo.discardDraftMedia(listOf(path)); return@launch }
+                _editor.update { it?.copy(photoPath = path, createdMedia = it.createdMedia + path, mediaBusy = false) }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { if (ownsDraft(draftId, owner)) _editor.update { it?.copy(mediaBusy = false, error = e.message ?: "Не удалось добавить фото") } }
+        }
+    }
+
+    fun removePhoto() { if (_editor.value?.saving != true) _editor.update { it?.copy(photoPath = null, error = null) } }
+    fun removeAudio() {
+        if (_editor.value?.saving == true || _editor.value?.recording == true) return
+        cancelTranscription()
+        _editor.update { it?.copy(audioPath = null, audioDurationMs = null, error = null,
+            transcript = null, transcriptionMessage = null) }
+    }
+    fun stopRecording() { recorder?.stop() }
+
+    fun cancelTranscription() {
+        transcriptionGeneration++
+        transcriptionJob?.cancel()
+        transcriptionJob = null
+        _editor.update { it?.copy(transcribing = false) }
+    }
+
+    fun transcribeAudio() {
+        val draft = _editor.value ?: return
+        val engine = transcriber ?: return
+        val store = mediaStore ?: return
+        val path = draft.audioPath ?: return
+        val owner = editorAthleteId
+        if (!ownsDraft(draft.draftId, owner) || draft.recording || draft.saving || draft.mediaBusy || draft.transcribing) return
+        invalidateEstimate()
+        cancelTranscription()
+        val generation = transcriptionGeneration
+        _editor.update { it?.copy(transcribing = true, transcript = null, transcriptionMessage = null) }
+        transcriptionJob = viewModelScope.launch {
+            val result = try { engine.transcribe(store.fileFor(path)) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { MealTranscription.Unavailable("Не удалось расшифровать. Аудиозапись остаётся доступна.") }
+            if (generation != transcriptionGeneration || !ownsDraft(draft.draftId, owner) ||
+                _editor.value?.epochDay != draft.epochDay || _editor.value?.audioPath != path) return@launch
+            _editor.update { current ->
+                current ?: return@update null
+                when (result) {
+                    is MealTranscription.Text -> if (current.name.isBlank()) current.copy(name = result.value,
+                        transcribing = false, transcriptionMessage = "Текст добавлен. Проверьте и при необходимости исправьте.")
+                    else current.copy(transcribing = false, transcript = result.value)
+                    is MealTranscription.Unavailable -> current.copy(transcribing = false, transcriptionMessage = result.message)
+                }
+            }
+        }
+    }
+
+    fun appendTranscript() {
+        val draft = _editor.value ?: return
+        val text = draft.transcript ?: return
+        if (draft.saving) return
+        onEditorNameChange(listOf(draft.name.trim(), text).filter { it.isNotBlank() }.joinToString("\n"))
+        _editor.update { it?.copy(transcript = null, transcriptionMessage = "Текст добавлен. Его можно исправить.") }
+    }
+
+    fun startRecording(draftId: String) {
+        val draft = _editor.value ?: return
+        val owner = editorAthleteId
+        val store = mediaStore ?: return
+        if (!ownsDraft(draftId, owner) || draft.saving || draft.mediaBusy || draft.recording || draft.audioPath != null || recordingJob?.isActive == true) return
+        val file = try { store.createAudioFile() } catch (e: Exception) { showCaptureError(draftId, "Не удалось создать аудиозапись"); return }
+        val path = store.relativePath(file)
+        val activeRecorder = recorderFactory()
+        recorder = activeRecorder
+        _editor.update { it?.copy(recording = true, audioPath = path, audioDurationMs = 0, error = null, createdMedia = it.createdMedia + path) }
+        persistDraft()
+        recordingJob = viewModelScope.launch {
+            var failure: String? = null
+            try {
+                activeRecorder.record(file) { duration -> if (ownsDraft(draftId, owner)) _editor.update { it?.copy(audioDurationMs = duration) } }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { failure = e.message ?: "Не удалось записать звук" }
+            finally {
+                if (recorder === activeRecorder) recorder = null
+            }
+            val duration = runCatching { withContext(ioDispatcher) { store.validateAudio(file) } }.getOrNull()
+            if (ownsDraft(draftId, owner)) {
+                _editor.update { it?.copy(recording = false, audioPath = path.takeIf { duration != null && duration > 0 },
+                    audioDurationMs = duration, error = if (duration == null || duration == 0L) failure ?: "Запись пуста. Попробуйте ещё раз." else failure) }
+                persistDraft()
+            }
+        }
+    }
+
+    override fun onCleared() { recorder?.stop(); transcriptionJob?.cancel(); super.onCleared() }
 
     /**
      * Переключение режима ввода с пересчётом уже введённых чисел:
@@ -262,7 +444,7 @@ class NutritionViewModel(
      */
     fun onEditorBasisChange(basis: EntryBasis) = _editor.update { state ->
         state ?: return@update null
-        if (state.basis == basis) return@update state
+        if (state.saving || state.basis == basis) return@update state
         val g = state.servingG
         val converted = when (basis) {
             EntryBasis.TOTAL -> state.totals
@@ -277,6 +459,7 @@ class NutritionViewModel(
 
     /** Чип «Недавнее»: заполняет форму значениями выбранного блюда (на 100 г, если так вводилось). */
     fun applyRecent(meal: Meal) {
+        if (_editor.value?.saving == true || meal.athleteId != editorAthleteId) return
         invalidateEstimate()
         _editor.update { it?.withValuesOf(meal)?.copy(estimateError = null, estimateNote = null) }
     }
@@ -314,17 +497,21 @@ class NutritionViewModel(
         val state = _editor.value ?: return
         if (editorAthleteId != repo.currentAthleteId) { closeEditor(); return }
         if (!state.canSave) return
-        val name = state.name.trim()
+        val name = state.name.trim().ifBlank { if (state.audioPath != null) "Голосовая запись еды" else "Фото еды" }
         val totals = state.totals ?: MacroTotals(0, 0.0, 0.0, 0.0)
         // Значения «на 100 г» сохраняем даже без веса порции — при дозаполнении веса они не потеряются
         val per100 = state.per100
         val serving = state.servingG
-        val needsEstimate = state.estimateLater
+        val needsEstimate = state.estimateLater || state.totals == null
         val existing = state.editing
-        val day = _selectedDay.value
+        val day = state.epochDay?.let(LocalDate::ofEpochDay) ?: _selectedDay.value
         val athleteId = editorAthleteId
-        _editor.value = null
+        invalidateEstimate()
+        cancelTranscription()
+        _editor.value = state.copy(saving = true, estimating = false, transcribing = false, error = null)
+        persistDraft()
         viewModelScope.launch {
+            try {
             if (existing == null) {
                 repo.addMeal(
                     epochDay = day.toEpochDay(),
@@ -339,6 +526,7 @@ class NutritionViewModel(
                     per100 = per100,
                     needsEstimate = needsEstimate,
                     athleteId = athleteId,
+                    photoPath = state.photoPath, audioPath = state.audioPath, audioDurationMs = state.audioDurationMs,
                 )
             } else {
                 // День и время приёма при редактировании не меняем
@@ -356,9 +544,17 @@ class NutritionViewModel(
                         fatPer100 = per100?.fatG,
                         carbsPer100 = per100?.carbsG,
                         needsEstimate = needsEstimate,
+                        photoPath = state.photoPath, audioPath = state.audioPath, audioDurationMs = state.audioDurationMs,
                     ),
                     athleteId = athleteId,
                 )
+            }
+            if (_editor.value?.draftId == state.draftId) { _editor.value = null; savedState["mealDraft"] = null }
+            repo.discardDraftMedia(state.createdMedia.filter { it != state.photoPath && it != state.audioPath })
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                if (_editor.value?.draftId == state.draftId) _editor.value = state.copy(saving = false, estimating = false,
+                    transcribing = false, error = e.message ?: "Не удалось сохранить. Попробуйте ещё раз.")
             }
         }
     }

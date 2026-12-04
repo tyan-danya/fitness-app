@@ -1,0 +1,135 @@
+package com.dtyan.fitdiary.data.sync
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.security.KeyStore
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Credentials never enter diary backups or Android cloud/device-transfer backups. */
+interface SecretCipher {
+    fun encrypt(value: String): String
+    fun decrypt(value: String): String
+}
+
+class DeviceSecretCipher : SecretCipher {
+    private val alias = "fitdiary-sync-v1"
+    @Synchronized private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+    override fun encrypt(value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+    }
+    override fun decrypt(value: String): String {
+        val bytes = Base64.decode(value, Base64.NO_WRAP)
+        require(bytes.size >= 28)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        }
+        return cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
+    }
+}
+
+data class SyncSession(val accountId: String, val username: String, val token: String, val generation: String, val deviceId: String)
+data class SyncStatus(
+    val signedIn: Boolean = false,
+    val username: String = "",
+    val enabled: Boolean = false,
+    val wifiOnly: Boolean = true,
+    val lastSyncedAt: Long = 0,
+    val busy: Boolean = false,
+    val message: String? = null,
+)
+
+class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecretCipher()) {
+    private val prefs = context.getSharedPreferences("fitdiary_sync", Context.MODE_PRIVATE)
+    private val mutableStatus = MutableStateFlow(readStatus())
+    val status = mutableStatus.asStateFlow()
+    private fun readStatus() = SyncStatus(
+        signedIn = prefs.contains("token"), username = prefs.getString("username", "").orEmpty(),
+        enabled = prefs.getBoolean("enabled", false), wifiOnly = prefs.getBoolean("wifiOnly", true),
+        lastSyncedAt = prefs.getLong("lastSyncedAt", 0), message = prefs.getString("message", null),
+    )
+    private fun refresh() { mutableStatus.value = readStatus().copy(busy = mutableStatus.value.busy) }
+    @Synchronized fun session(): SyncSession? {
+        val encrypted = prefs.getString("token", null) ?: return null
+        return runCatching {
+            SyncSession(prefs.getString("accountId", null) ?: error("No account"),
+                prefs.getString("username", "").orEmpty(), cipher.decrypt(encrypted),
+                prefs.getString("generation", null) ?: error("No session"),
+                prefs.getString("deviceId", null) ?: error("No device"))
+        }.getOrElse {
+            clearSession("Войдите снова: ключ устройства недоступен")
+            null
+        }
+    }
+    /** A different login must never upload the previous owner's local diary. */
+    @Synchronized fun connect(accountId: String, username: String, token: String) {
+        UUID.fromString(accountId)
+        require(token.isNotBlank() && token.length <= 16_384) { "Сервер не вернул корректную сессию" }
+        val bound = prefs.getString("boundAccountId", null)
+        require(bound == null || bound == accountId) {
+            "Этот дневник уже связан с другой учётной записью. Войдите в прежнюю учётку; чужие данные отправлены не будут."
+        }
+        val encrypted = cipher.encrypt(token)
+        val deviceId = prefs.getString("deviceId", null) ?: UUID.randomUUID().toString()
+        check(prefs.edit().putString("token", encrypted).putString("accountId", accountId)
+            .putString("boundAccountId", accountId).putString("username", username)
+            .putString("deviceId", deviceId).putString("generation", UUID.randomUUID().toString())
+            .putBoolean("enabled", true).remove("message").commit()) { "Не удалось сохранить подключение" }
+        refresh()
+    }
+    @Synchronized fun isCurrent(session: SyncSession): Boolean =
+        prefs.getString("accountId", null) == session.accountId &&
+            prefs.getString("generation", null) == session.generation && prefs.contains("token")
+    @Synchronized fun clearSession(message: String? = null) {
+        val persisted = prefs.edit().remove("token").remove("generation").remove("reports").putBoolean("enabled", false)
+            .putString("message", message).commit()
+        // Binding, device ID and history deliberately survive logout.
+        refresh()
+        check(persisted) { "Не удалось сохранить выход из учётной записи" }
+    }
+    @Synchronized fun setEnabled(value: Boolean) {
+        require(!value || session() != null) { "Сначала войдите в учётную запись" }
+        val persisted = prefs.edit().putBoolean("enabled", value).commit()
+        refresh()
+        check(persisted) { "Не удалось сохранить настройку синхронизации" }
+    }
+    @Synchronized fun setWifiOnly(value: Boolean) {
+        val persisted = prefs.edit().putBoolean("wifiOnly", value).commit()
+        refresh()
+        check(persisted) { "Не удалось сохранить настройку сети" }
+    }
+    fun setBusy(value: Boolean) { mutableStatus.value = mutableStatus.value.copy(busy = value) }
+    @Synchronized fun message(session: SyncSession?, value: String?) {
+        if (session != null && !isCurrent(session)) return
+        prefs.edit().putString("message", value).commit(); refresh()
+    }
+    @Synchronized fun fingerprint(session: SyncSession): String? =
+        if (isCurrent(session)) prefs.getString("fingerprint", null) else null
+    @Synchronized fun uploaded(session: SyncSession, fingerprint: String, revision: Long) {
+        if (!isCurrent(session)) return
+        check(prefs.edit().putString("fingerprint", fingerprint).putLong("revision", revision)
+            .putLong("lastSyncedAt", System.currentTimeMillis()).remove("message").commit())
+        refresh()
+    }
+    @Synchronized fun cacheReports(session: SyncSession, json: String) {
+        if (isCurrent(session)) prefs.edit().putString("reports", json).commit()
+    }
+    @Synchronized fun reportsJson(): String = if (session() != null)
+        prefs.getString("reports", "{\"reports\":[]}").orEmpty() else "{\"reports\":[]}"
+}

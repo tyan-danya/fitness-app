@@ -129,6 +129,25 @@ class ExportManagerTest {
     // ---------- JSON ----------
 
     @Test
+    fun jsonIncludesPrivateMealAttachmentMetadataWithoutInventingNutritionOrAnotherProfile() = runTest {
+        val photo = "meal_photos/00000000-0000-0000-0000-000000000001.jpg"
+        val audio = "meal_audio/00000000-0000-0000-0000-000000000002.wav"
+        val id = nutritionRepo.addMeal(mealDay1.toEpochDay(), "Meal awaiting calculation", 0, 0.0, 0.0, 0.0,
+            needsEstimate = true, photoPath = photo, audioPath = audio, audioDurationMs = 1000)
+        nutritionRepo.addMeal(mealDay1.toEpochDay(), "Other profile meal", 800, 20.0, 10.0, 50.0, athleteId = 2)
+        val root = Json.parseToJsonElement(manager.buildJsonString(athleteId = 1)).jsonObject
+        val meal = root.getValue("meals").jsonArray.single().jsonObject
+        assertThat(meal.getValue("id").jsonPrimitive.long).isEqualTo(id)
+        assertThat(meal.getValue("photoPath").jsonPrimitive.content).isEqualTo(photo)
+        assertThat(meal.getValue("audioPath").jsonPrimitive.content).isEqualTo(audio)
+        assertThat(meal.getValue("audioDurationMs").jsonPrimitive.long).isEqualTo(1000L)
+        assertThat(meal.getValue("needsEstimate").jsonPrimitive.boolean).isTrue()
+        assertThat(meal.getValue("servingG")).isEqualTo(kotlinx.serialization.json.JsonNull)
+        assertThat(meal.getValue("caloriesPer100")).isEqualTo(kotlinx.serialization.json.JsonNull)
+        assertThat(root.toString()).doesNotContain("Other profile meal")
+    }
+
+    @Test
     fun buildJsonString_parsesBack_withExpectedStructureAndValues() = runTest {
         seedData()
         val exportNow = t0 + 60 * min

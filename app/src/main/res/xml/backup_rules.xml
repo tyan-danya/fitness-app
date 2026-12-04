@@ -3,5 +3,6 @@
     <!-- API credentials are device-local. In-app backups export safe preferences. -->
     <exclude domain="sharedpref" path="fitdiary_settings.xml" />
     <exclude domain="sharedpref" path="fitdiary_updates.xml" />
+    <exclude domain="sharedpref" path="fitdiary_sync.xml" />
     <exclude domain="file" path="app_updates/" />
 </full-backup-content>
