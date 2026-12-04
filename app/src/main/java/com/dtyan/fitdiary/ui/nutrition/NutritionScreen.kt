@@ -89,7 +89,6 @@ import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.ui.common.DaySwitcher
 import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.FitButtonKind
-import com.dtyan.fitdiary.ui.common.FitButtonRow
 import com.dtyan.fitdiary.ui.common.FitCard
 import com.dtyan.fitdiary.ui.common.FitDimens
 import com.dtyan.fitdiary.ui.common.FitFab
@@ -106,6 +105,7 @@ import com.dtyan.fitdiary.ui.common.icon
 import com.dtyan.fitdiary.ui.common.pressScale
 import com.dtyan.fitdiary.ui.common.rememberPhotoPicker
 import com.dtyan.fitdiary.ui.theme.fitAccents
+import com.dtyan.fitdiary.ui.sync.DiarySyncDialog
 import kotlinx.coroutines.delay
 import java.time.LocalDate
 import kotlin.math.abs
@@ -150,6 +150,7 @@ fun NutritionScreen() = FitSectionScope(FitSection.NUTRITION) {
 
     var goalsDialogOpen by rememberSaveable { mutableStateOf(false) }
     var aiDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var syncDialogOpen by rememberSaveable { mutableStateOf(false) }
     // id приёма, для которого открыт диалог удаления; -1 — диалог закрыт
     var deleteMealId by rememberSaveable { mutableStateOf(-1L) }
     var pendingVoiceDraft by rememberSaveable { mutableStateOf<String?>(null) }
@@ -258,10 +259,8 @@ fun NutritionScreen() = FitSectionScope(FitSection.NUTRITION) {
             MealList(
                 meals = meals,
                 settings = settings,
-                busy = busy,
                 onGoals = { goalsDialogOpen = true },
-                onExportPending = vm::exportPendingEstimates,
-                onImportEstimates = { importLauncher.launch(arrayOf("*/*")) },
+                onOpenSync = { syncDialogOpen = true },
                 onAdd = { type -> vm.openAddEditor(type) },
                 onEdit = { vm.openEditEditor(it) },
                 onDelete = { deleteMealId = it.id },
@@ -292,6 +291,8 @@ fun NutritionScreen() = FitSectionScope(FitSection.NUTRITION) {
             },
         )
     }
+
+    if (syncDialogOpen) DiarySyncDialog(container.diarySync) { syncDialogOpen = false }
 
     if (goalsDialogOpen) {
         GoalsDialog(
@@ -372,10 +373,8 @@ fun NutritionScreen() = FitSectionScope(FitSection.NUTRITION) {
 private fun MealList(
     meals: List<Meal>,
     settings: SettingsStore.Settings,
-    busy: Boolean,
     onGoals: () -> Unit,
-    onExportPending: () -> Unit,
-    onImportEstimates: () -> Unit,
+    onOpenSync: () -> Unit,
     onAdd: (MealType) -> Unit,
     onEdit: (Meal) -> Unit,
     onDelete: (Meal) -> Unit,
@@ -487,7 +486,7 @@ private fun MealList(
             }
             val pending = meals.count { it.needsEstimate }
             if (pending > 0) item(key = "pending") {
-                PendingEstimatesCard(pending, busy, onExportPending, onImportEstimates)
+                PendingEstimatesCard(onOpenSync)
             }
             sections.forEach { section ->
                 item(key = KEY_HEADER + section.type.name) {
@@ -660,26 +659,15 @@ private fun DaySummaryCard(meals: List<Meal>, settings: SettingsStore.Settings, 
     }
 }
 
-/** Приёмы без КБЖУ: итог дня неполный — сразу видно, как его досчитать. */
+/** A saved note is complete as a diary entry; analysis is an optional next action. */
 @Composable
-private fun PendingEstimatesCard(pending: Int, busy: Boolean, onExport: () -> Unit, onImport: () -> Unit) {
+private fun PendingEstimatesCard(onOpenSync: () -> Unit) {
     FitCard(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            IconBadge(Icons.Rounded.HourglassTop, size = 36.dp)
-            Column(Modifier.weight(1f)) {
-                Text("$pending ${Format.plural(pending, "приём ждёт", "приёма ждут", "приёмов ждут")} расчёта КБЖУ",
-                    style = MaterialTheme.typography.titleSmall)
-                Text("Итог дня неполный. Выгрузите файл для расчёта, а потом загрузите ответ.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        FitButtonRow(
-            minWidthForRow = 300.dp,
-            first = { m -> FitButton("Выгрузить", onExport, m, kind = FitButtonKind.Tonal, compact = true,
-                icon = Icons.Rounded.IosShare, enabled = !busy) },
-            second = { m -> FitButton("Загрузить расчёт", onImport, m, kind = FitButtonKind.Outlined, compact = true,
-                icon = Icons.Rounded.FileDownload, enabled = !busy) },
-        )
+        Text("Записи сохранены без КБЖУ", style = MaterialTheme.typography.titleSmall)
+        Text("После синхронизации можно запросить разбор у ассистента.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FitButton("Синхронизация и разборы", onOpenSync, Modifier.fillMaxWidth(),
+            kind = FitButtonKind.Plain, compact = true)
     }
 }
 
