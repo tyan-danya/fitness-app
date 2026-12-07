@@ -34,6 +34,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.data.db.BodyMeasurement
@@ -62,13 +67,16 @@ import com.dtyan.fitdiary.ui.common.FitSectionScope
 import com.dtyan.fitdiary.ui.common.Format
 import com.dtyan.fitdiary.ui.common.IllustrationChart
 import com.dtyan.fitdiary.ui.common.SectionHeader
-import com.dtyan.fitdiary.ui.common.StatusPill
 import com.dtyan.fitdiary.ui.common.TabHeader
 import com.dtyan.fitdiary.ui.common.sectionColors
 import com.dtyan.fitdiary.ui.stats.LineChart
+import com.dtyan.fitdiary.ui.stats.WeightChartContent
+import com.dtyan.fitdiary.ui.stats.WeightChartPeriod
 import com.dtyan.fitdiary.ui.theme.fitAccents
 import java.time.LocalDate
 import kotlin.math.abs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
  * Вкладка «Тело»: вес (взвешивания и график) и замеры лентой — статус, карточки
@@ -81,13 +89,26 @@ fun MeasurementsScreen() = FitSectionScope(FitSection.BODY) {
     val vm: MeasurementsViewModel = viewModel {
         MeasurementsViewModel(container.measurementRepository, container.settings)
     }
-    val weightVm: WeightViewModel = viewModel { WeightViewModel(container.statsRepository) }
+    val weightVm: WeightViewModel = viewModel {
+        WeightViewModel(container.statsRepository, savedState = createSavedStateHandle())
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(weightVm, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                weightVm.refreshDay()
+                delay(60_000)
+            }
+        }
+    }
 
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val editor by vm.editor.collectAsStateWithLifecycle()
     val historyType by vm.historyType.collectAsStateWithLifecycle()
     val weight by weightVm.weight.collectAsStateWithLifecycle()
+    val activeOwner by container.profiles.activeId.collectAsStateWithLifecycle()
+    var pendingDelete by remember(activeOwner, historyType) { mutableStateOf<BodyMeasurement?>(null) }
 
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var weightOpen by rememberSaveable { mutableStateOf(false) }
@@ -118,7 +139,7 @@ fun MeasurementsScreen() = FitSectionScope(FitSection.BODY) {
             verticalArrangement = Arrangement.spacedBy(FitDimens.ItemGap),
         ) {
             item(key = "weight_header") { SectionHeader(icon = Icons.Rounded.MonitorWeight, title = "Вес") }
-            item(key = "weight") { WeightCard(weight, onAdd = { weightOpen = true }) }
+            item(key = "weight") { WeightCard(weight, onAdd = { weightOpen = true }, onPeriod = weightVm::selectPeriod) }
 
             item(key = "header") { SectionHeader(icon = Icons.Rounded.Straighten, title = "Замеры") }
             item(key = "status") {
@@ -156,8 +177,26 @@ fun MeasurementsScreen() = FitSectionScope(FitSection.BODY) {
         MeasurementHistorySheet(
             type = type,
             history = metric?.history.orEmpty(),
-            onDelete = vm::delete,
+            onDelete = { pendingDelete = it },
             onDismiss = vm::closeHistory,
+        )
+    }
+
+    pendingDelete?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Удалить замер?") },
+            text = { Text("${item.type.title}: ${Format.weight(item.valueCm)} см\n${Format.dateFull(LocalDate.ofEpochDay(item.epochDay))}") },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Отмена") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    // A dialog cannot authorize deletion from another profile or a newly opened history.
+                    if (canDeleteMeasurement(item, container.profiles.activeId.value, vm.historyType.value, vm.state.value)) {
+                        vm.delete(item)
+                    }
+                    pendingDelete = null
+                }) { Text("Удалить") }
+            },
         )
     }
 
@@ -186,9 +225,17 @@ fun MeasurementsScreen() = FitSectionScope(FitSection.BODY) {
     }
 }
 
-/** Вес: текущее значение, изменение за 30 дней, график и кнопка нового взвешивания. */
+internal fun canDeleteMeasurement(
+    item: BodyMeasurement,
+    activeOwner: Long,
+    historyType: com.dtyan.fitdiary.domain.MeasurementType?,
+    state: MeasurementsUiState,
+): Boolean = item.athleteId == activeOwner && item.type == historyType &&
+    state.metrics.firstOrNull { it.type == historyType }?.history?.contains(item) == true
+
+/** Последнее взвешивание и календарный период с фактическими датами сравнения. */
 @Composable
-private fun WeightCard(state: WeightUiState, onAdd: () -> Unit) {
+internal fun WeightCard(state: WeightUiState, onAdd: () -> Unit, onPeriod: (WeightChartPeriod) -> Unit) {
     val colors = sectionColors()
     FitCard(spacing = 12.dp) {
         val current = state.current
@@ -197,33 +244,11 @@ private fun WeightCard(state: WeightUiState, onAdd: () -> Unit) {
             Text("Записывайте вес утром натощак — или укажите его при завершении тренировки.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("${Format.weight(current.weightKg)} кг", style = MaterialTheme.typography.displaySmall, color = colors.accent)
-                    Text("Последнее: " + Format.dateShort(Format.local(current.timestamp).toLocalDate()),
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                state.delta30d?.let { delta ->
-                    // Изменение массы нейтрально: рост не считается неудачей.
-                    StatusPill(
-                        when {
-                            delta < -0.049 -> "−${Format.weight(abs(delta))} кг за 30 дней"
-                            delta > 0.049 -> "+${Format.weight(delta)} кг за 30 дней"
-                            else -> "без изменений"
-                        },
-                    )
-                }
-            }
-            if (state.chartPoints.size >= 2) {
-                LineChart(
-                    points = state.chartPoints,
-                    color = colors.accent,
-                    modifier = Modifier.fillMaxWidth().height(200.dp),
-                    minSpan = 2.0, // ±1 кг вокруг данных: динамика в 1–2 кг видна, шум в 100 г не растянут
-                    valueFormatter = { Format.weight(it) },
-                )
-            }
+            Text("${Format.weight(current.weightKg)} кг", style = MaterialTheme.typography.displaySmall, color = colors.accent)
+            Text("Последнее: " + Format.dateFull(Format.local(current.timestamp).toLocalDate()),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        WeightChartContent(state.chart, colors.accent, onPeriod)
         FitButton("Записать вес", onAdd, Modifier.fillMaxWidth(), kind = FitButtonKind.Tonal, icon = Icons.Rounded.MonitorWeight)
     }
 }

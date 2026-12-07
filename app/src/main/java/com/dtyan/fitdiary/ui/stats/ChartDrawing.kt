@@ -97,19 +97,21 @@ fun niceAxis(minValue: Double, maxValue: Double, targetTicks: Int = 4, minSpan: 
 }
 
 private val DAY_MONTH: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM")
+private val DAY_MONTH_YEAR: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yy")
 
 /** Подписи оси X по датам: первая, последняя и равномерные промежуточные без наложения. */
 fun dateAxisLabels(minMillis: Long, maxMillis: Long, maxLabels: Int, zone: ZoneId = ZoneId.systemDefault()): List<Pair<Long, String>> {
     if (maxLabels <= 0) return emptyList()
     val first = Instant.ofEpochMilli(minMillis).atZone(zone).toLocalDate()
     val last = Instant.ofEpochMilli(maxMillis).atZone(zone).toLocalDate()
+    val format = if (first.year == last.year) DAY_MONTH else DAY_MONTH_YEAR
     val days = (last.toEpochDay() - first.toEpochDay()).coerceAtLeast(0)
-    if (days == 0L || maxLabels == 1) return listOf(minMillis to first.format(DAY_MONTH))
+    if (days == 0L || maxLabels == 1) return listOf(minMillis to first.format(format))
     val n = minOf(maxLabels, (days + 1).toInt())
     return (0 until n).map { i ->
         val d: LocalDate = first.plusDays((days * i / (n - 1)))
         val t = if (i == 0) minMillis else if (i == n - 1) maxMillis else d.atStartOfDay(zone).toInstant().toEpochMilli()
-        t to d.format(DAY_MONTH)
+        t to d.format(format)
     }
 }
 
@@ -127,9 +129,10 @@ fun DrawScope.drawLineChart(
     reveal: Float = 1f,
     minSpan: Double = 0.0,
     zone: ZoneId = ZoneId.systemDefault(),
+    timeRange: LongRange? = null,
 ) {
-    if (points.size < 2) return
-    val sorted = points.sortedBy { it.first }
+    val sorted = points.filter { it.second.isFinite() }.sortedBy { it.first }
+    if (sorted.isEmpty()) return
     val axis = niceAxis(sorted.minOf { it.second }, sorted.maxOf { it.second }, targetTicks = 4, minSpan = minSpan)
     val tickLabels = axis.ticks.map { it to textMeasurer.measure(valueFormatter(it), styles.axis) }
     val gutter = tickLabels.maxOf { it.second.size.width } + 10.dp.toPx()
@@ -155,17 +158,19 @@ fun DrawScope.drawLineChart(
         drawText(layout, topLeft = Offset(0f, (y - layout.size.height / 2f).coerceIn(0f, size.height - layout.size.height)))
     }
 
-    val minX = sorted.first().first
-    val maxX = sorted.last().first
-    val spanX = (maxX - minX).coerceAtLeast(1L).toFloat()
-    fun xOf(t: Long): Float = chartLeft + (t - minX) / spanX * chartWidth
+    val minX = minOf(timeRange?.first ?: sorted.first().first, sorted.first().first)
+    val maxX = maxOf(timeRange?.last ?: sorted.last().first, sorted.last().first)
+    val spanX = (maxX - minX).coerceAtLeast(1L).toDouble()
+    fun xOf(t: Long): Float = if (maxX == minX) chartLeft + chartWidth / 2
+        else chartLeft + ((t - minX) / spanX).toFloat() * chartWidth
 
     // Подписи X (даты)
-    val sampleW = textMeasurer.measure("00.00", styles.axis).size.width
+    val sampleW = dateAxisLabels(minX, maxX, 2, zone)
+        .maxOf { textMeasurer.measure(it.second, styles.axis).size.width }
     val maxLabels = (chartWidth / (sampleW * 1.8f)).toInt().coerceIn(2, 6)
     dateAxisLabels(minX, maxX, maxLabels, zone).forEach { (t, label) ->
         val layout = textMeasurer.measure(label, styles.axis)
-        val x = (xOf(t) - layout.size.width / 2f).coerceIn(chartLeft - 4.dp.toPx(), size.width - layout.size.width)
+        val x = (xOf(t) - layout.size.width / 2f).coerceIn(0f, (size.width - layout.size.width).coerceAtLeast(0f))
         drawText(layout, topLeft = Offset(x, size.height - layout.size.height))
     }
 
@@ -175,13 +180,13 @@ fun DrawScope.drawLineChart(
     }
     val fillPath = Path().apply {
         addPath(linePath)
-        lineTo(xOf(maxX), chartBottom)
-        lineTo(xOf(minX), chartBottom)
+        lineTo(xOf(sorted.last().first), chartBottom)
+        lineTo(xOf(sorted.first().first), chartBottom)
         close()
     }
 
     clipRect(left = 0f, top = 0f, right = size.width * reveal.coerceIn(0f, 1f), bottom = size.height) {
-        drawPath(
+        if (sorted.size > 1) drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
                 colors = listOf(colors.accent.copy(alpha = 0.28f), Color.Transparent),
@@ -189,7 +194,7 @@ fun DrawScope.drawLineChart(
                 endY = chartBottom,
             ),
         )
-        drawPath(linePath, colors.accent, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        if (sorted.size > 1) drawPath(linePath, colors.accent, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         sorted.forEach { (t, v) ->
             val c = Offset(xOf(t), yOf(v))
             drawCircle(colors.surface, dotOuter, c)
@@ -198,7 +203,8 @@ fun DrawScope.drawLineChart(
         // Подпись последнего значения — над последней точкой (или под ней, если сверху нет места)
         val (lt, lv) = sorted.last()
         val lastLayout = textMeasurer.measure(valueFormatter(lv), styles.value)
-        val lx = (xOf(lt) - lastLayout.size.width / 2f).coerceIn(chartLeft, size.width - lastLayout.size.width - 4.dp.toPx())
+        val labelRight = (size.width - lastLayout.size.width - 4.dp.toPx()).coerceAtLeast(0f)
+        val lx = (xOf(lt) - lastLayout.size.width / 2f).coerceIn(chartLeft.coerceAtMost(labelRight), labelRight)
         val above = yOf(lv) - dotOuter - lastLayout.size.height - 6.dp.toPx()
         val ly = if (above >= 0f) above else yOf(lv) + dotOuter + 6.dp.toPx()
         drawRoundRect(

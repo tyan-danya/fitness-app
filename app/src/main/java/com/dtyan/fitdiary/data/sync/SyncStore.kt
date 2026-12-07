@@ -4,8 +4,11 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.AtomicFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.*
+import java.io.File
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
@@ -53,16 +56,21 @@ data class SyncStatus(
     val lastSyncedAt: Long = 0,
     val busy: Boolean = false,
     val message: String? = null,
+    val reportsVersion: Long = 0,
+    val snapshotSha256: String? = null,
 )
 
 class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecretCipher()) {
     private val prefs = context.getSharedPreferences("fitdiary_sync", Context.MODE_PRIVATE)
+    private val planFile = AtomicFile(File(context.noBackupFilesDir, "fitdiary-plan-reports.json"))
+    private var memoryPlans: Pair<String, CachedPlanReports>? = null
     private val mutableStatus = MutableStateFlow(readStatus())
     val status = mutableStatus.asStateFlow()
     private fun readStatus() = SyncStatus(
         signedIn = prefs.contains("token"), username = prefs.getString("username", "").orEmpty(),
         enabled = prefs.getBoolean("enabled", false), wifiOnly = prefs.getBoolean("wifiOnly", true),
         lastSyncedAt = prefs.getLong("lastSyncedAt", 0), message = prefs.getString("message", null),
+        reportsVersion = prefs.getLong("reportsVersion", 0), snapshotSha256 = prefs.getString("snapshotSha256", null),
     )
     private fun refresh() { mutableStatus.value = readStatus().copy(busy = mutableStatus.value.busy) }
     @Synchronized fun session(): SyncSession? {
@@ -90,6 +98,7 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
         check(prefs.edit().putString("token", encrypted).putString("accountId", accountId)
             .putString("boundAccountId", accountId).putString("username", username)
             .putString("deviceId", deviceId).putString("generation", UUID.randomUUID().toString())
+            .putLong("reportsVersion", status.value.reportsVersion + 1)
             .putBoolean("enabled", true).remove("message").commit()) { "Не удалось сохранить подключение" }
         refresh()
     }
@@ -97,7 +106,9 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
         prefs.getString("accountId", null) == session.accountId &&
             prefs.getString("generation", null) == session.generation && prefs.contains("token")
     @Synchronized fun clearSession(message: String? = null) {
+        planFile.delete(); memoryPlans = null
         val persisted = prefs.edit().remove("token").remove("generation").remove("reports").putBoolean("enabled", false)
+            .putLong("reportsVersion", status.value.reportsVersion + 1)
             .putString("message", message).commit()
         // Binding, device ID and history deliberately survive logout.
         refresh()
@@ -121,15 +132,64 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
     }
     @Synchronized fun fingerprint(session: SyncSession): String? =
         if (isCurrent(session)) prefs.getString("fingerprint", null) else null
-    @Synchronized fun uploaded(session: SyncSession, fingerprint: String, revision: Long) {
+    @Synchronized fun uploaded(session: SyncSession, fingerprint: String, revision: Long, snapshotSha256: String? = null) {
         if (!isCurrent(session)) return
         check(prefs.edit().putString("fingerprint", fingerprint).putLong("revision", revision)
+            .apply { if (snapshotSha256 != null) putString("snapshotSha256", snapshotSha256) }
             .putLong("lastSyncedAt", System.currentTimeMillis()).remove("message").commit())
         refresh()
     }
     @Synchronized fun cacheReports(session: SyncSession, json: String) {
-        if (isCurrent(session)) prefs.edit().putString("reports", json).commit()
+        if (isCurrent(session)) {
+            check(prefs.edit().putString("reports", json).putLong("reportsVersion", status.value.reportsVersion + 1).commit())
+            refresh()
+        }
     }
     @Synchronized fun reportsJson(): String = if (session() != null)
         prefs.getString("reports", "{\"reports\":[]}").orEmpty() else "{\"reports\":[]}"
+
+    /** Atomic private file, excluded from backups; parse once per process/cache update, not per frame. */
+    @Synchronized fun planReports(session: SyncSession? = session()): CachedPlanReports {
+        if (session == null || !isCurrent(session)) return CachedPlanReports()
+        memoryPlans?.takeIf { it.first == session.accountId }?.let { return it.second }
+        val result = runCatching {
+            planFile.openRead().use { input ->
+                val bytes = input.readBytesBounded(ReportHistory.MAX_CACHE_BYTES)
+                val root = Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
+                require(root["accountId"]?.jsonPrimitive?.contentOrNull == session.accountId)
+                val rows = root.getValue("reports").jsonArray.map { it.jsonObject }
+                require(rows.size <= ReportHistory.MAX_PLANS)
+                CachedPlanReports(root["headId"]?.jsonPrimitive?.contentOrNull, rows,
+                    root["truncated"]?.jsonPrimitive?.booleanOrNull == true)
+            }
+        }.getOrDefault(CachedPlanReports())
+        memoryPlans = session.accountId to result
+        return result
+    }
+
+    @Synchronized fun cacheReportHistory(session: SyncSession, result: FetchedReports) {
+        if (!isCurrent(session)) return
+        require(result.plans.reports.size <= ReportHistory.MAX_PLANS)
+        val text = buildJsonObject {
+            put("accountId", session.accountId); put("headId", result.plans.headId)
+            put("reports", JsonArray(result.plans.reports)); put("truncated", result.plans.truncated)
+        }.toString().toByteArray(Charsets.UTF_8)
+        require(text.size <= ReportHistory.MAX_CACHE_BYTES)
+        val output = planFile.startWrite()
+        try { output.write(text); planFile.finishWrite(output) }
+        catch (failure: Exception) { planFile.failWrite(output); throw failure }
+        memoryPlans = session.accountId to result.plans
+        cacheReports(session, result.latest.toString())
+    }
+
+    private fun java.io.InputStream.readBytesBounded(limit: Int): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = read(buffer); if (count < 0) break
+            require(output.size() + count <= limit) { "Кэш планов слишком велик" }
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray()
+    }
 }

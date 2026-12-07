@@ -157,10 +157,10 @@ class HttpClient:
         except (urllib.error.URLError, TimeoutError, OSError):
             raise ClientError("Не удалось установить защищённое соединение. Данные не выведены в ошибку.") from None
 
-    def json(self, path: str, data: dict | None = None, report_id: str | None = None) -> dict:
+    def json(self, path: str, data: dict | None = None, report_id: str | None = None, *, limit: int = MAX_JSON) -> dict:
         with self.open(path, data, report_id) as response:
-            raw = response.read(MAX_JSON + 1)
-        if len(raw) > MAX_JSON:
+            raw = response.read(limit + 1)
+        if len(raw) > limit:
             raise ClientError("Ответ сервера слишком большой.")
         try:
             result = json.loads(raw)
@@ -300,17 +300,45 @@ def download(client: HttpClient, device: str, output: Path) -> dict:
 
 
 def publish(client: HttpClient, args) -> dict:
-    device, report_id, sha = identifier(args.device), identifier(args.id), checksum(args.snapshot_sha)
-    if not args.title.strip() or len(args.title) > 200:
-        raise ClientError("Название должно содержать 1–200 символов.")
     path = args.body_file
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 400_000:
         raise ClientError("Нужен локальный UTF-8 файл текста разбора размером до 400 КБ.")
     body = path.read_text(encoding="utf-8")
+    return send_report(client, args, args.title, body)
+
+
+def publish_plan(client: HttpClient, args) -> dict:
+    device, sha = identifier(args.device), checksum(args.snapshot_sha)
+    path = args.plan_file
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 512 * 1024:
+        raise ClientError("Нужен файл плана FitDiary в формате UTF-8 до 512 КиБ.")
+    plan = json.loads(path.read_text(encoding="utf-8-sig"))
+    if (not isinstance(plan, dict) or plan.get("format") != "fitdiary-plan/1"
+            or not isinstance(plan.get("name"), str) or not plan["name"].strip()
+            or not isinstance(plan.get("key"), str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", plan["key"])
+            or not isinstance(plan.get("week"), list) or len(plan["week"]) != 7
+            or not (plan.get("templates") or plan.get("activities"))):
+        raise ClientError("Выберите пакет программы fitdiary-plan/1 с расписанием и упражнениями.")
+    # Resolve the recipient in the immutable source, including when retrying a successful delivery.
+    diary = client.json(f"/devices/{device}/snapshot/diary?sha256={sha}", limit=16 * 1024 * 1024)
+    diary_id = identifier(diary["settings"]["diaryId"])
+    if not any(row.get("id") == args.athlete_id and row.get("isArchived") == 0
+               for row in diary["tables"]["athletes"]):
+        raise ClientError("В указанном снимке нет такого активного профиля.")
+    body = json.dumps({"format": "fitdiary-plan-delivery/1", "diaryId": diary_id,
+                       "athleteId": args.athlete_id, "plan": plan},
+                      ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return send_report(client, args, plan["name"], body)
+
+
+def send_report(client: HttpClient, args, title: str, body: str) -> dict:
+    device, report_id, sha = identifier(args.device), identifier(args.id), checksum(args.snapshot_sha)
+    if not title.strip() or len(title) > 200:
+        raise ClientError("Название должно содержать 1–200 символов.")
     if not body.strip() or len(body) > 100_000:
         raise ClientError("Текст должен содержать 1–100000 символов.")
     result = client.json(f"/devices/{device}/reports", {"id": report_id, "sourceSnapshotSha256": sha,
-        "title": args.title, "body": body}, report_id)
+        "title": title, "body": body}, report_id)
     if result.get("id") != report_id or result.get("deviceId") != device or result.get("sourceSnapshotSha256") != sha:
         raise ClientError("Ответ публикации не соответствует запросу; повторите с тем же ID и содержимым.")
     return {"published": True, "id": report_id, "deviceId": device, "snapshotSha256": sha,
@@ -340,6 +368,10 @@ def main(argv=None, *, vault=None, opener=None) -> int:
         report.add_argument("--device", required=True); report.add_argument("--snapshot-sha", required=True)
         report.add_argument("--title", required=True); report.add_argument("--body-file", type=Path, required=True)
         report.add_argument("--id", required=True)
+        plan = commands.add_parser("publish-plan")
+        plan.add_argument("--device", required=True); plan.add_argument("--snapshot-sha", required=True)
+        plan.add_argument("--athlete-id", type=int, required=True)
+        plan.add_argument("--plan-file", type=Path, required=True); plan.add_argument("--id", required=True)
         args = parser.parse_args(argv)
         vault = vault or WindowsVault()
         if args.command == "configure":
@@ -357,6 +389,8 @@ def main(argv=None, *, vault=None, opener=None) -> int:
                 result = metadata(client.json(f"/devices/{device}/snapshot"), device)
             elif args.command == "download":
                 result = download(client, args.device, args.output_dir)
+            elif args.command == "publish-plan":
+                result = publish_plan(client, args)
             else:
                 result = publish(client, args)
         print(json.dumps(result, ensure_ascii=False, indent=2))

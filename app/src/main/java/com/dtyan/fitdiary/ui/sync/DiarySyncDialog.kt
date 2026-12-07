@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dtyan.fitdiary.data.sync.DiarySync
+import com.dtyan.fitdiary.data.sync.PlanDelivery
 import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.FitButtonKind
 import kotlinx.coroutines.CancellationException
@@ -54,10 +55,11 @@ fun DiarySyncDialog(sync: DiarySync, onDismiss: () -> Unit) {
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var reportRefresh by remember { mutableStateOf(0) }
-    val reports = remember(status.busy, status.lastSyncedAt, reportRefresh, status.signedIn) {
+    var showPlans by remember { mutableStateOf(false) }
+    val reports = remember(status.reportsVersion, status.busy, status.lastSyncedAt, reportRefresh, status.signedIn) {
         if (!status.signedIn) emptyList() else runCatching {
             Json.parseToJsonElement(sync.store.reportsJson()).jsonObject["reports"]?.jsonArray
-                ?.map { it.jsonObject }.orEmpty()
+                ?.map { it.jsonObject }?.filterNot { PlanDelivery.isDelivery(it["body"]?.jsonPrimitive?.content.orEmpty()) }.orEmpty()
         }.getOrDefault(emptyList())
     }
     AlertDialog(
@@ -117,13 +119,14 @@ fun DiarySyncDialog(sync: DiarySync, onDismiss: () -> Unit) {
                         kind = FitButtonKind.Outlined)
                     Text("Сохраняется зеркало дневника этого телефона. Серверные разборы приходят отдельно и не меняют ваши записи. Автоматических запросов к платной модели нет.", style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
+                    FitButton("Планы из аккаунта", { showPlans = true }, modifier = Modifier.fillMaxWidth(), kind = FitButtonKind.Outlined)
                     Text("Разборы", style = MaterialTheme.typography.titleMedium)
                     if (reports.isEmpty()) Text("Пока нет разборов. После синхронизации попросите ассистента проанализировать нужный период.")
                     reports.forEach { report ->
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(report["title"]?.jsonPrimitive?.content.orEmpty(), style = MaterialTheme.typography.titleSmall)
-                                Text(report["createdAt"]?.jsonPrimitive?.content.orEmpty(), style = MaterialTheme.typography.labelSmall)
+                                Text(formatReportTime(report["createdAt"]?.jsonPrimitive?.content.orEmpty()), style = MaterialTheme.typography.labelSmall)
                                 if (report["isStale"]?.jsonPrimitive?.booleanOrNull == true) {
                                     Text("После этого разбора дневник изменился", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -146,4 +149,5 @@ fun DiarySyncDialog(sync: DiarySync, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDismiss, enabled = !working) { Text("Закрыть") } },
     )
+    if (showPlans) AccountPlansDialog(sync, onDismiss = { showPlans = false })
 }

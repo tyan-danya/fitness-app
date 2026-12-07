@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.text.TextMeasurer
@@ -86,6 +87,28 @@ class ChartRenderTest {
         render("weight-line", 900, 550) {
             drawLineChart(weights, colors, styles, textMeasurer, { Format.weight(it) }, minSpan = 2.0)
         }
+    }
+
+    @Test
+    fun renderSingleWeightPoint_calendarRangeDoesNotCreateFakeLine() {
+        val image = render("weight-single-month", 900, 550) {
+            drawLineChart(listOf(day(10) to 82.9), colors, styles, textMeasurer, Format::weight,
+                minSpan = 2.0, timeRange = day(30)..day(0))
+        }
+        val pixels = IntArray(900 * 550)
+        image.readPixels(pixels, 0, 0, 900, 550)
+        // The isolated point is actually painted, rather than silently omitting a one-entry chart.
+        assertThat(pixels.count { it == colors.accent.toArgb() }).isGreaterThan(30)
+    }
+
+    @Test
+    fun dateAxisLabelsDistinguishYears() {
+        val zone = ZoneId.of("UTC")
+        val first = LocalDate.of(2024, 12, 7).atStartOfDay(zone).toInstant().toEpochMilli()
+        val last = LocalDate.of(2026, 12, 7).atStartOfDay(zone).toInstant().toEpochMilli()
+        val labels = dateAxisLabels(first, last, 3, zone)
+        assertThat(labels.first().second).isEqualTo("07.12.24")
+        assertThat(labels.last().second).isEqualTo("07.12.26")
     }
 
     @Test

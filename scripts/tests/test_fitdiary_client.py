@@ -191,6 +191,32 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertNotIn("body", first)
 
+    def test_plan_delivery_uses_recipient_from_pinned_diary_and_rejects_wrong_profile(self):
+        document = {"format": "fitdiary-plan/1", "key": "example", "name": "Моя неделя",
+                    "week": [{"dayOfWeek": n} for n in range(1, 8)], "templates": [{"name": "A"}]}
+        path = self.root / "week.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        args = argparse.Namespace(device=DEVICE, snapshot_sha="a" * 64, id=str(uuid.uuid4()),
+                                  plan_file=path, athlete_id=2)
+        received = []
+        def handler(request):
+            if request.get_method() == "GET":
+                self.assertTrue(request.full_url.endswith(f"/devices/{DEVICE}/snapshot/diary?sha256={args.snapshot_sha}"))
+                diary = {"settings": {"diaryId": DIARY}, "tables": {"athletes": [
+                    {"id": 1, "isArchived": 1}, {"id": 2, "isArchived": 0}]}}
+                return Response(json.dumps(diary).encode(), request.full_url)
+            received.append(json.loads(request.data))
+            return Response(json.dumps({**received[-1], "deviceId": DEVICE}).encode(), request.full_url)
+        http = client.HttpClient(client.DEFAULT_URL, TOKEN, FakeOpener(handler))
+        client.publish_plan(http, args)
+        self.assertEqual(json.loads(received[0]["body"]), {"format": "fitdiary-plan-delivery/1",
+                         "diaryId": DIARY, "athleteId": 2, "plan": document})
+        for invalid in [1, 3]:
+            args.athlete_id = invalid
+            with self.assertRaises(client.ClientError):
+                client.publish_plan(http, args)
+        self.assertEqual(len(received), 1)
+
     def test_redirects_and_http_errors_never_print_tokens_response_bodies_or_private_data(self):
         with self.assertRaises(client.ClientError):
             client.NoRedirect().redirect_request(None, None, 302, "", {}, "https://other.example/")

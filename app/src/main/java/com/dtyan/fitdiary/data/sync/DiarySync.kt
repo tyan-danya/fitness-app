@@ -218,14 +218,21 @@ class DiarySync(
                     currentCoroutineContext().ensureActive()
                     if (!current(session)) return@withLock
                     store.uploaded(session, upload.getValue("fingerprint").jsonPrimitive.content,
-                        result.getValue("revision").jsonPrimitive.long)
+                        result.getValue("revision").jsonPrimitive.long, result["sha256"]?.jsonPrimitive?.content)
                     pending.delete(); archive.delete()
                 }
                 if (current(session)) {
                     currentCoroutineContext().ensureActive()
-                    val reports = api.request("GET", "/reports?deviceId=${session.deviceId}", session.token)
+                    val reports = ReportHistory.fetch(session.deviceId, store.planReports(session)) { path ->
+                        currentCoroutineContext().ensureActive()
+                        require(current(session)) { "Подключение изменилось" }
+                        api.request("GET", path, session.token).also {
+                            currentCoroutineContext().ensureActive()
+                            require(current(session)) { "Подключение изменилось" }
+                        }
+                    }
                     currentCoroutineContext().ensureActive()
-                    store.cacheReports(session, reports.toString())
+                    store.cacheReportHistory(session, reports)
                     store.message(session, null)
                 }
             } catch (cancelled: CancellationException) { throw cancelled

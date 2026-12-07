@@ -5,7 +5,6 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -81,24 +80,20 @@ fun LineChart(
     modifier: Modifier = Modifier,
     minSpan: Double = 0.0,
     valueFormatter: (Double) -> String = { "%.1f".format(it) },
+    timeRange: LongRange? = null,
+    detailPoints: List<Pair<Long, Double>> = points,
 ) {
-    if (points.isEmpty()) {
+    val sorted = remember(points) { points.filter { it.second.isFinite() }.sortedBy { it.first } }
+    if (sorted.isEmpty()) {
         EmptyChartStub(modifier)
         return
     }
-    val sorted = remember(points) { points.sortedBy { it.first } }
-    val rows = sorted.map { dateLabel(it.first) to valueFormatter(it.second) }
-    var selected by remember(points) { mutableStateOf<Int?>(null) }
-    if (selected != null) ChartDataDialog(rows, selected!!, onDismiss = { selected = null })
-    if (points.size == 1) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(rows[0].second, style = MaterialTheme.typography.headlineMedium)
-                Text(rows[0].first, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        return
+    val details = remember(detailPoints, sorted) {
+        detailPoints.filter { it.second.isFinite() }.sortedBy { it.first }.ifEmpty { sorted }
     }
+    val rows = details.map { dateLabel(it.first) to valueFormatter(it.second) }
+    var selected by remember(points, detailPoints, timeRange) { mutableStateOf<Int?>(null) }
+    if (selected != null) ChartDataDialog(rows, selected!!, onDismiss = { selected = null })
     val colors = chartColors(color, listOf(color, color))
     val styles = chartTextStyles()
     val textMeasurer = rememberTextMeasurer()
@@ -109,7 +104,7 @@ fun LineChart(
 
     // Появление: линия «прорисовывается» слева направо при каждой смене данных.
     val reveal = remember { Animatable(0f) }
-    LaunchedEffect(points) {
+    LaunchedEffect(points, timeRange) {
         reveal.snapTo(0f)
         reveal.animateTo(1f, tween(durationMillis = 700, easing = FastOutSlowInEasing))
     }
@@ -119,21 +114,24 @@ fun LineChart(
             contentDescription = "График: ${rows.size} значений. Последнее: ${rows.last().first}, ${rows.last().second}"
             onClick(label = "Показать даты и значения") { selected = rows.lastIndex; true }
         }
-        .pointerInput(points, left, rightPadding) {
+        .pointerInput(sorted, details, timeRange, left, rightPadding) {
             detectTapGestures { tap ->
                 val ratio = ((tap.x - left) / (size.width - rightPadding - left).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                val time = sorted.first().first + (sorted.last().first - sorted.first().first) * ratio.toDouble()
-                selected = sorted.indices.minByOrNull { abs(sorted[it].first - time) }
+                val minTime = minOf(timeRange?.first ?: sorted.first().first, sorted.first().first)
+                val maxTime = maxOf(timeRange?.last ?: sorted.last().first, sorted.last().first)
+                val time = minTime + (maxTime - minTime) * ratio.toDouble()
+                selected = details.indices.minByOrNull { abs(details[it].first - time) }
             }
         }) {
         drawLineChart(
-            points = points,
+            points = sorted,
             colors = colors,
             styles = styles,
             textMeasurer = textMeasurer,
             valueFormatter = valueFormatter,
             reveal = reveal.value,
             minSpan = minSpan,
+            timeRange = timeRange,
         )
     }
 }
