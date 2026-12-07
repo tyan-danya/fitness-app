@@ -48,7 +48,7 @@ internal fun rememberAccountPlanCards(sync: DiarySync): State<AccountPlanCards> 
 }
 
 @Composable
-fun AccountPlansDialog(sync: DiarySync, onDismiss: () -> Unit) {
+fun AccountPlansDialog(sync: DiarySync, onOpenSync: () -> Unit, onDismiss: () -> Unit) {
     val container = LocalContext.current.appContainer
     val status by sync.store.status.collectAsStateWithLifecycle()
     val ownerId by container.profiles.activeId.collectAsStateWithLifecycle()
@@ -63,22 +63,29 @@ fun AccountPlansDialog(sync: DiarySync, onDismiss: () -> Unit) {
     }
     val scope = rememberCoroutineScope()
     var applyingId by remember { mutableStateOf<String?>(null) }
-    var feedback by remember { mutableStateOf<String?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = { if (applyingId == null) onDismiss() },
         title = { Text("Планы из аккаунта") },
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!status.signedIn) Text("Подключите учётную запись в разделе «Синхронизация и разборы».")
+                if (!status.signedIn) {
+                    Text("Войдите, чтобы получить программы для своего профиля.")
+                    FitButton("Подключить аккаунт", onOpenSync, modifier = Modifier.fillMaxWidth())
+                }
                 else {
                     Text("Учётная запись: ${status.username}")
                     Text("План загрузится только после вашего нажатия. Старые программы и результаты сохранятся; цели активности с теми же ключами обновятся.", style = MaterialTheme.typography.bodySmall)
                     FitButton("Обновить планы", { sync.scheduleSoon(immediate = true) }, kind = FitButtonKind.Outlined,
                         enabled = !status.busy && status.enabled && applyingId == null)
                     if (status.busy) Text("Получаем планы и разборы…")
-                    if (!status.enabled) Text("Уже полученные планы доступны без сети. Для обновления включите синхронизацию.", style = MaterialTheme.typography.bodySmall)
+                    status.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (!status.enabled || status.wifiOnly) {
+                        Text(if (!status.enabled) "Синхронизация выключена. Полученные планы доступны без сети."
+                            else "Новые планы загружаются при подключении к безлимитной сети.",
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onOpenSync, enabled = applyingId == null) { Text("Настройки синхронизации") }
+                    }
                     if (deliveries.cards.isEmpty()) Text("Доставленных планов пока нет. Попросите ассистента отправить план в вашу учётную запись и обновите список.")
                     if (deliveries.truncated) Text("Показаны последние сохранённые предложения (до 100, не более 8 МиБ). Для более старого плана попросите повторную доставку.", style = MaterialTheme.typography.bodySmall)
                     deliveries.cards.forEach { item ->
@@ -96,6 +103,7 @@ fun AccountPlansDialog(sync: DiarySync, onDismiss: () -> Unit) {
                             else -> null
                         }
                         var expanded by remember(id) { mutableStateOf(false) }
+                        var failure by remember(id, ownerId) { mutableStateOf<String?>(null) }
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(delivery?.plan?.name ?: report["title"]?.jsonPrimitive?.contentOrNull.orEmpty(), style = MaterialTheme.typography.titleSmall)
@@ -113,17 +121,17 @@ fun AccountPlansDialog(sync: DiarySync, onDismiss: () -> Unit) {
                                         val captured = sync.store.session()
                                         if (captured == null) failure = "Войдите в учётную запись заново"
                                         else if (applyingId == null) {
-                                            applyingId = id; failure = null; feedback = null
+                                            applyingId = id; failure = null
                                             scope.launch {
                                                 try {
-                                                    val added = withContext(Dispatchers.IO) { importer.apply(report, captured) }
-                                                    feedback = if (added) "План загружен. Программы появились в «Мои программы»." else "Этот план уже загружен. Повторных записей нет."
+                                                    withContext(Dispatchers.IO) { importer.apply(report, captured) }
                                                 } catch (cancelled: CancellationException) { throw cancelled }
                                                 catch (error: Exception) { failure = error.message ?: "Не удалось загрузить план" }
                                                 finally { applyingId = null }
                                             }
                                         }
                                     }, enabled = reason == null && applyingId == null, modifier = Modifier.fillMaxWidth())
+                                    failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                                     FitButton(if (expanded) "Скрыть содержание" else "Посмотреть план", { expanded = !expanded }, kind = FitButtonKind.Plain)
                                     if (expanded) PlanContents(delivery.plan, preview = true)
                                 }
@@ -132,8 +140,6 @@ fun AccountPlansDialog(sync: DiarySync, onDismiss: () -> Unit) {
                         }
                     }
                 }
-                feedback?.let { Text(it) }
-                (failure ?: status.message)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss, enabled = applyingId == null) { Text("Закрыть") } },

@@ -149,5 +149,5 @@ fun DiarySyncDialog(sync: DiarySync, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDismiss, enabled = !working) { Text("Закрыть") } },
     )
-    if (showPlans) AccountPlansDialog(sync, onDismiss = { showPlans = false })
+    if (showPlans) AccountPlansDialog(sync, onOpenSync = { showPlans = false }, onDismiss = { showPlans = false })
 }

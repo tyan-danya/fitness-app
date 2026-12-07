@@ -65,7 +65,7 @@ class AccountPlanUiTest {
         }
         val latest = buildJsonObject { put("reports", JsonArray(emptyList())) }
         store.cacheReportHistory(session, FetchedReports(latest, CachedPlanReports(reportId, listOf(report))))
-        compose.setContent { FitDiaryTheme { AccountPlansDialog(sync, onDismiss = {}) } }
+        compose.setContent { FitDiaryTheme { AccountPlansDialog(sync, onOpenSync = {}, onDismiss = {}) } }
         compose.waitUntil(15_000) { compose.onAllNodesWithText("Загрузить план").fetchSemanticsNodes().isNotEmpty() }
         runBlocking(Dispatchers.IO) {
             assertThat(container.templateRepository.observeTemplates(athleteId).first()).isEmpty()

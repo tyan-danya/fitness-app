@@ -76,6 +76,7 @@ import com.dtyan.fitdiary.data.db.WorkoutTemplate
 import com.dtyan.fitdiary.data.repo.PlanBundleRepository
 import com.dtyan.fitdiary.export.PlanBundleExchange
 import com.dtyan.fitdiary.ui.sync.AccountPlansDialog
+import com.dtyan.fitdiary.ui.sync.DiarySyncDialog
 import com.dtyan.fitdiary.ui.sync.rememberAccountPlanCards
 import com.dtyan.fitdiary.domain.ExerciseGuides
 import com.dtyan.fitdiary.ui.common.DetailTopBar
@@ -150,6 +151,7 @@ private fun TemplateScreenContent(
     val schedules by vm.schedules.collectAsStateWithLifecycle()
     val accountPlans by rememberAccountPlanCards(container.diarySync)
     var showAccountPlans by remember { mutableStateOf(false) }
+    var showSyncSettings by remember { mutableStateOf(false) }
     val newPlanCount = remember(accountPlans, schedules, ownerId) {
         accountPlans.cards.count { item -> item.delivery?.let {
             it.diaryId == container.settings.diaryId && it.athleteId == ownerId && schedules.none { saved -> saved.planKey == it.plan.key }
@@ -244,12 +246,11 @@ private fun TemplateScreenContent(
                 modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item("intro") {
-                    Text("Сохраните порядок упражнений и ориентиры. На тренировке записывайте свои фактические результаты.",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 item("actions") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FitButton(if (newPlanCount > 0) "Планы из аккаунта · новых: $newPlanCount" else "Планы из аккаунта",
+                            { showAccountPlans = true }, modifier = Modifier.fillMaxWidth(),
+                            kind = if (newPlanCount > 0) FitButtonKind.Filled else FitButtonKind.Outlined)
                         FitButtonRow(
                             first = { m -> FitButton("Создать программу", vm::newTemplate, m, icon = Icons.Rounded.Add, enabled = !busy) },
                             second = { m ->
@@ -258,10 +259,6 @@ private fun TemplateScreenContent(
                             },
                             minWidthForRow = 340.dp,
                         )
-                        Text("Импорт принимает одну программу или целый план недели с активностью. Сначала покажем содержимое файла.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FitButton(if (newPlanCount > 0) "Планы из аккаунта · новых: $newPlanCount" else "Планы из аккаунта",
-                            { showAccountPlans = true }, modifier = Modifier.fillMaxWidth(), kind = FitButtonKind.Outlined)
                         StatusText(busy, error, message.takeUnless { planUpdated })
                     }
                 }
@@ -280,7 +277,7 @@ private fun TemplateScreenContent(
                     }
                 }
                 if (templates.isEmpty()) item("empty") {
-                    Text("Программ пока нет. Соберите свою из каталога или загрузите JSON-файл.",
+                    Text("Здесь появятся программы, по которым можно начать тренировку.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 items(templates, key = { it.id }) { template ->
@@ -354,7 +351,11 @@ private fun TemplateScreenContent(
         }, confirmButton = { TextButton(onClick = vm::importPreview, enabled = !busy) { Text(if (busy) "Импортируем…" else "Импортировать") } },
         dismissButton = { TextButton(onClick = vm::dismissPreview, enabled = !busy) { Text("Отмена") } }) }
 
-    if (showAccountPlans) AccountPlansDialog(container.diarySync, onDismiss = { showAccountPlans = false })
+    if (showSyncSettings) {
+        DiarySyncDialog(container.diarySync, onDismiss = { showSyncSettings = false })
+    } else if (showAccountPlans) {
+        AccountPlansDialog(container.diarySync, onOpenSync = { showSyncSettings = true }, onDismiss = { showAccountPlans = false })
+    }
     planPreview?.let { imported -> AlertDialog(onDismissRequest = vm::dismissPreview,
         title = { Text("Загрузить план недели?") },
         text = {
