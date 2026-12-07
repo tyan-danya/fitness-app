@@ -22,10 +22,7 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -41,22 +38,27 @@ fun interface MealAudioTranscriber {
 
 /**
  * Optional recognition of a completed local recording, never a recording replacement.
- * No default/network recognizer and no model-download fallback are used.
+ * Offline stays on-device. The system network-capable service is used only by explicit choice.
  * Android documents that external PCM support is recognizer-dependent: preflight must succeed.
  * The caller must release AudioRecord before calling this class, and may cancel at any time.
  */
-class OfflineMealTranscriber internal constructor(
+class RecordedMealTranscriber internal constructor(
     private val apiLevel: () -> Int,
     private val isAvailable: () -> Boolean,
-    private val createSession: () -> OfflineMealRecognitionSession,
+    private val createSession: () -> MealRecognitionSession,
+    private val cacheDirectory: File,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val online: Boolean = false,
 ) : MealAudioTranscriber {
-    constructor(context: Context) : this(
+    constructor(context: Context, online: Boolean = false) : this(
+        online = online,
+        cacheDirectory = context.applicationContext.cacheDir,
         apiLevel = { Build.VERSION.SDK_INT },
-        isAvailable = { Build.VERSION.SDK_INT >= 33 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context.applicationContext) },
+        isAvailable = { Build.VERSION.SDK_INT >= 33 && if (online) SpeechRecognizer.isRecognitionAvailable(context.applicationContext)
+            else SpeechRecognizer.isOnDeviceRecognitionAvailable(context.applicationContext) },
         createSession = {
-            if (Build.VERSION.SDK_INT >= 33) AndroidOfflineMealRecognitionSession(context.applicationContext)
+            if (Build.VERSION.SDK_INT >= 33) AndroidMealRecognitionSession(context.applicationContext, online)
             else error("Recorded audio recognition requires Android 13")
         },
     )
@@ -64,14 +66,24 @@ class OfflineMealTranscriber internal constructor(
     override suspend fun transcribe(file: File): MealTranscription = withContext(mainDispatcher) {
         if (Build.VERSION.SDK_INT < 33 || apiLevel() < 33) return@withContext unavailable("Расшифровка записи доступна на Android 13 и новее.")
         try {
-            if (!isAvailable()) return@withContext unavailable("На устройстве нет локального распознавания речи.")
-            val pcm = withContext(ioDispatcher) { RecordedMealPcm.read(file) }
-            val session = createSession()
-            try {
-                recognize(session, pcm)
-            } finally { session.close() }
+            if (!isAvailable()) return@withContext unavailable(if (online) "На телефоне нет системной службы распознавания речи." else "На устройстве нет локального распознавания речи.")
+            withContext(ioDispatcher) {
+                val pcm = RecordedMealPcm.read(file)
+                val samples = File.createTempFile("meal-recognition-", ".pcm", cacheDirectory)
+                try {
+                    samples.writeBytes(pcm)
+                    ParcelFileDescriptor.open(samples, ParcelFileDescriptor.MODE_READ_ONLY).use { source ->
+                        // Android keeps the opened inode available to the recognizer until its descriptor closes.
+                        samples.delete()
+                        withContext(mainDispatcher) {
+                            val session = createSession()
+                            try { recognize(session, source) } finally { session.close() }
+                        }
+                    }
+                } finally { samples.delete() }
+            }
         } catch (e: TimeoutCancellationException) {
-            unavailable("Локальное распознавание не ответило.")
+            unavailable("Служба распознавания не ответила вовремя.")
         } catch (e: CancellationException) { throw e
         } catch (_: Exception) {
             unavailable("Устройство не смогло расшифровать эту запись.")
@@ -79,38 +91,25 @@ class OfflineMealTranscriber internal constructor(
     }
 
     @RequiresApi(33)
-    private suspend fun recognize(session: OfflineMealRecognitionSession, pcm: ByteArray): MealTranscription = coroutineScope {
-        val pipe = ParcelFileDescriptor.createPipe()
-        var writer: Job? = null
-        try {
-            val intent = recordedAudioIntent(pipe[0])
-            val languages = withTimeout(5_000) { session.installedLanguages(intent) }
-            if (languages.none { Locale.forLanguageTag(it.replace('_', '-')).language == "ru" }) {
-                return@coroutineScope unavailable("Русская модель для локального распознавания не установлена.")
-            }
-            // Only PCM samples go into the descriptor; the WAV container is retained untouched.
-            writer = launch(ioDispatcher) {
-                try { ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { it.write(pcm) } }
-                catch (_: java.io.IOException) { /* Reader may finish early; its result/error is authoritative. */ }
-            }
-            val text = withTimeout(145_000) { session.recognize(intent) }.trim()
-            if (text.isBlank()) unavailable("Речь не распознана. Можно написать описание вручную.")
-            else MealTranscription.Text(text.take(12_000))
-        } finally {
-            // Close both ends before waiting for an IO writer blocked on a full pipe.
-            pipe.forEach { runCatching { it.close() } }
-            writer?.cancel()
+    private suspend fun recognize(session: MealRecognitionSession, source: ParcelFileDescriptor): MealTranscription {
+        val intent = recordedAudioIntent(source, online)
+        val languages = withTimeout(5_000) { session.supportedLanguages(intent) }
+        if (languages.none { Locale.forLanguageTag(it.replace('_', '-')).language == "ru" }) {
+            return unavailable(if (online) "Служба не поддерживает русский язык для этой записи." else "Русская модель для локального распознавания не установлена.")
         }
+        val text = withTimeout(145_000) { session.recognize(intent) }.trim()
+        return if (text.isBlank()) unavailable("Речь не распознана. Можно написать описание вручную.")
+        else MealTranscription.Text(text.take(12_000))
     }
 
     private fun unavailable(reason: String) = MealTranscription.Unavailable("$reason Аудиозапись остаётся доступна.")
 }
 
 @RequiresApi(33)
-internal fun recordedAudioIntent(source: ParcelFileDescriptor): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+internal fun recordedAudioIntent(source: ParcelFileDescriptor, online: Boolean = false): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !online)
     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, source)
     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
@@ -120,25 +119,28 @@ internal fun recordedAudioIntent(source: ParcelFileDescriptor): Intent = Intent(
     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
 }
 
-internal interface OfflineMealRecognitionSession {
-    suspend fun installedLanguages(intent: Intent): List<String>
+internal interface MealRecognitionSession {
+    suspend fun supportedLanguages(intent: Intent): List<String>
     suspend fun recognize(intent: Intent): String
     fun close()
 }
 
 /** Only this adapter touches Android's recognizer; tests can verify the fail-closed policy. */
 @RequiresApi(33)
-private class AndroidOfflineMealRecognitionSession(context: Context) : OfflineMealRecognitionSession {
-    private val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+private class AndroidMealRecognitionSession(context: Context, private val online: Boolean) : MealRecognitionSession {
+    private val recognizer = if (online) SpeechRecognizer.createSpeechRecognizer(context)
+        else SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
     private val mainExecutor = Executor { command -> context.mainExecutor.execute(command) }
     init { recognizer.setRecognitionListener(EmptyRecognitionListener()) }
 
-    override suspend fun installedLanguages(intent: Intent): List<String> = suspendCancellableCoroutine { continuation ->
+    override suspend fun supportedLanguages(intent: Intent): List<String> = suspendCancellableCoroutine { continuation ->
         recognizer.checkRecognitionSupport(intent, mainExecutor, object : RecognitionSupportCallback {
             override fun onSupportResult(recognitionSupport: RecognitionSupport) {
                 if (!continuation.isActive) return
                 // An on-device service should not require remote recognition for this request.
-                if (recognitionSupport.onlineLanguages.isNotEmpty()) {
+                if (online) {
+                    continuation.resume(recognitionSupport.onlineLanguages)
+                } else if (recognitionSupport.onlineLanguages.isNotEmpty()) {
                     continuation.resumeWithException(IllegalStateException("Only local recognition is allowed"))
                 } else continuation.resume(recognitionSupport.installedOnDeviceLanguages)
             }

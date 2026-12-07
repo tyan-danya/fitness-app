@@ -280,7 +280,7 @@ class DesignGalleryTest {
     @Test fun darkGallery() = gallery(dark = true)
 
     private companion object {
-        val TABS = listOf("nutrition", "measurements", "stats")
-        val TAB_FILES = listOf("nutrition", "body", "stats")
+        val TABS = listOf("nutrition", "programs", "journal")
+        val TAB_FILES = listOf("nutrition", "programs", "journal")
     }
 }

@@ -11,9 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -29,16 +27,12 @@ import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +64,11 @@ import com.dtyan.fitdiary.export.ExportManager
 import com.dtyan.fitdiary.ui.backup.BackupDialog
 import com.dtyan.fitdiary.ui.common.BlockTitle
 import com.dtyan.fitdiary.ui.common.FitButton
+import com.dtyan.fitdiary.ui.common.FitCard
+import com.dtyan.fitdiary.ui.common.SettingsPage
+import com.dtyan.fitdiary.ui.sync.InboxStage
+import com.dtyan.fitdiary.ui.sync.inboxStage
+import com.dtyan.fitdiary.ui.sync.label
 import com.dtyan.fitdiary.ui.common.FitButtonKind
 import com.dtyan.fitdiary.ui.common.MenuAction
 import com.dtyan.fitdiary.ui.common.NavRow
@@ -128,7 +127,7 @@ fun ProfileButton(modifier: Modifier = Modifier) {
         Row(Modifier.heightIn(min = 40.dp).padding(start = 4.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ProfileAvatar(name, active)
-            if (name.isNotEmpty()) Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            if (name.isNotEmpty() && name != "Я") Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 104.dp))
             Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
         }
@@ -141,7 +140,6 @@ private data class NameEdit(val id: Long?, val initial: String)
  * Меню профиля: участники (переключение, добавление, переименование, архив), резервная копия,
  * экспорт, подключение ИИ и обновления — всё с подписями, а не безымянными значками.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountSheet(onDismiss: () -> Unit, onDataRestored: () -> Unit, onOpenUpdates: () -> Unit, onOpenSync: () -> Unit = {}) {
     val context = LocalContext.current
@@ -153,6 +151,9 @@ fun AccountSheet(onDismiss: () -> Unit, onDataRestored: () -> Unit, onOpenUpdate
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val syncStatus by container.diarySync.store.status.collectAsStateWithLifecycle()
+    val network by container.diarySync.network.collectAsStateWithLifecycle()
+    var showPeople by rememberSaveable { mutableStateOf(false) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var nameEdit by remember { mutableStateOf<NameEdit?>(null) }
     var archiveTarget by remember { mutableStateOf<Athlete?>(null) }
@@ -169,19 +170,27 @@ fun AccountSheet(onDismiss: () -> Unit, onDataRestored: () -> Unit, onOpenUpdate
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text("Профиль и настройки", style = MaterialTheme.typography.titleLarge)
-            Text("У каждого участника свой дневник: тренировки, питание, вес и замеры.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            BlockTitle("Участники")
+    if (exportOpen) {
+        ExportDialog(onDismiss = { exportOpen = false })
+        return
+    }
+    if (backupOpen) {
+        BackupDialog(onDismiss = { backupOpen = false }, onRestored = { onDataRestored(); onDismiss() },
+            profileName = activeName, onExport = { exportOpen = true })
+        return
+    }
+    if (aiOpen) {
+        AiSettingsDialog(current = settings, onDismiss = { aiOpen = false }, onSave = { baseUrl, model, key ->
+            container.settings.updateAiConnection(baseUrl, model, key)
+            aiOpen = false
+        })
+        return
+    }
+    SettingsPage(if (showPeople) "Участники дневника" else "Профиль и настройки", onBack = {
+        if (!busy) { if (showPeople) showPeople = false else onDismiss() }
+    }) {
+        if (showPeople) {
+            Text("Выберите участника для записи тренировок и просмотра его истории.", style = MaterialTheme.typography.bodyMedium)
             people.filter { !it.isArchived }.forEach { person ->
                 ProfileRow(person, selected = person.id == active, enabled = !busy,
                     onSelect = { run("Не удалось выбрать профиль", { container.profiles.select(person.id) }, onDismiss) },
@@ -204,28 +213,44 @@ fun AccountSheet(onDismiss: () -> Unit, onDataRestored: () -> Unit, onOpenUpdate
                 }
             }
             if (busy) CircularProgressIndicator(Modifier.padding(8.dp).size(24.dp), strokeWidth = 2.dp)
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            if (nameEdit == null && archiveTarget == null) error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+        } else {
+            FitCard {
+                Text("Выбранный участник", style = MaterialTheme.typography.labelMedium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ProfileAvatar(activeName, active, size = 42.dp)
+                    Text(activeName, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                }
+                FitButton("Участники дневника", { showPeople = true }, Modifier.fillMaxWidth(),
+                    kind = FitButtonKind.Outlined, icon = Icons.Rounded.PersonAdd)
+            }
 
-            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            BlockTitle("Данные")
-            NavRow("Синхронизация и разборы", Icons.Rounded.Backup, onClick = onOpenSync,
-                subtitle = "Личный дневник на сервере · ответы ассистента", enabled = !busy)
-            NavRow("Резервная копия", Icons.Rounded.Backup, onClick = { backupOpen = true },
-                subtitle = "Сохранить или восстановить весь дневник, все профили и фото", enabled = !busy)
-            NavRow("Экспорт для Excel", Icons.Rounded.IosShare, onClick = { exportOpen = true },
-                subtitle = "JSON или CSV · $activeName", enabled = !busy)
-
-            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            BlockTitle("Приложение")
-            NavRow("Расчёт КБЖУ через ИИ", Icons.Rounded.AutoAwesome, onClick = { aiOpen = true },
-                subtitle = if (settings.aiConfigured) "Подключено · ${settings.aiModel}" else "Не подключено", enabled = !busy)
-            NavRow("Обновления", Icons.Rounded.SystemUpdate, onClick = onOpenUpdates, enabled = !busy,
-                subtitle = "Версия ${BuildConfig.VERSION_NAME}" + when {
-                    update.phase == UpdatePhase.DISABLED -> ""
-                    update.canInstall -> " · обновление готово"
-                    update.release != null -> " · доступна ${update.release?.version}"
-                    else -> ""
-                })
+            val stage = inboxStage(syncStatus, network)
+            val accountSummary = when (stage) {
+                InboxStage.SIGNED_OUT -> "Войти для получения планов"
+                InboxStage.AVAILABLE -> "${syncStatus.username} · автоматическая проверка включена"
+                else -> "${syncStatus.username} · ${stage.label(0)}"
+            }
+            BlockTitle("Аккаунт")
+            FitCard {
+                NavRow("Синхронизация и разборы", Icons.Rounded.Backup, onClick = onOpenSync, subtitle = accountSummary)
+            }
+            BlockTitle("Данные и приложение")
+            FitCard {
+                NavRow("Копия и экспорт", Icons.Rounded.IosShare, onClick = { backupOpen = true },
+                    subtitle = "Копия всего дневника или JSON/CSV одного участника")
+                NavRow("Расчёт КБЖУ через ИИ", Icons.Rounded.AutoAwesome, onClick = { aiOpen = true },
+                    subtitle = if (settings.aiConfigured) "Подключено · ${settings.aiModel}" else "Подключить источник оценки")
+                NavRow("Обновления", Icons.Rounded.SystemUpdate, onClick = onOpenUpdates,
+                    subtitle = "Версия ${BuildConfig.VERSION_NAME}" + when {
+                        update.phase == UpdatePhase.DISABLED -> ""
+                        update.canInstall -> " · обновление готово"
+                        update.release != null -> " · доступна ${update.release?.version}"
+                        else -> ""
+                    })
+            }
         }
     }
 
@@ -249,12 +274,7 @@ fun AccountSheet(onDismiss: () -> Unit, onDataRestored: () -> Unit, onOpenUpdate
             dismissButton = { TextButton(enabled = !busy, onClick = { archiveTarget = null }) { Text("Отмена") } },
         )
     }
-    if (backupOpen) BackupDialog(onDismiss = { backupOpen = false }, onRestored = { onDataRestored(); onDismiss() })
-    if (exportOpen) ExportDialog(onDismiss = { exportOpen = false })
-    if (aiOpen) AiSettingsDialog(current = settings, onDismiss = { aiOpen = false }, onSave = { baseUrl, model, key ->
-        container.settings.updateAiConnection(baseUrl, model, key)
-        aiOpen = false
-    })
+
 }
 
 @Composable
@@ -320,25 +340,17 @@ private fun ExportDialog(onDismiss: () -> Unit) {
         }
     }
     LaunchedEffect(vm) { vm.errors.collect { error = it } }
-    AlertDialog(
-        onDismissRequest = { if (!exporting) onDismiss() },
-        title = { Text("Экспорт данных") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Дневник выбранного участника для анализа или Excel. Для переноса всего приложения используйте резервную копию.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                NavRow("JSON", Icons.Rounded.Description, onClick = { error = null; vm.export(ExportFormat.JSON) },
-                    subtitle = "Полный экспорт для анализа", enabled = !exporting)
-                NavRow("CSV", Icons.Rounded.TableChart, onClick = { error = null; vm.export(ExportFormat.CSV) },
-                    subtitle = "Таблицы для Excel", enabled = !exporting)
-                if (exporting) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text("Готовим файлы…")
-                }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !exporting) { Text("Закрыть") } },
-    )
+    SettingsPage("Экспорт участника", onBack = { if (!exporting) onDismiss() }) {
+        Text("Дневник выбранного участника для анализа или Excel. Для переноса всего приложения используйте резервную копию.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        NavRow("JSON", Icons.Rounded.Description, onClick = { error = null; vm.export(ExportFormat.JSON) },
+            subtitle = "Полный экспорт для анализа", enabled = !exporting)
+        NavRow("CSV", Icons.Rounded.TableChart, onClick = { error = null; vm.export(ExportFormat.CSV) },
+            subtitle = "Таблицы для Excel", enabled = !exporting)
+        if (exporting) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text("Готовим файлы…")
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
 }

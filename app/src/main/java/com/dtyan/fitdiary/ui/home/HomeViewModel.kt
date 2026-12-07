@@ -45,11 +45,9 @@ class HomeViewModel(
     /** Главная живёт внутри профиля: при его смене экран и модель создаются заново. */
     private val owner = workoutRepository.currentAthleteId
 
-    /** День плана недели на сегодня с подходящей программой, если план загружен. */
-    val todayPlan: StateFlow<TodayPlan?> = if (plans == null || templates == null) MutableStateFlow(null) else
-        combine(plans.observePlans(owner), templates.observeTemplates(owner)) { planList, templateList ->
-            todayPlan(planList, templateList, today())
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val week: StateFlow<Map<Int, TodayPlan>> = if (plans == null || templates == null) MutableStateFlow(emptyMap()) else
+        combine(plans.observePlans(owner), templates.observeTemplates(owner), ::planWeek)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     /** Отжимания за сегодня — только когда задана дневная цель, иначе плитка остаётся общей. */
     val pushUpsToday: StateFlow<DailyPushUpProgress?> = if (activity == null || settings == null) MutableStateFlow(null) else

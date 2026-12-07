@@ -37,6 +37,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -78,6 +86,8 @@ data class MealEditorActions(
     val onRemoveAudio: () -> Unit = {},
     val onToggleManual: () -> Unit = {},
     val onTranscribe: () -> Unit = {},
+    val onTranscribeOnline: () -> Unit = {},
+    val onDiscard: () -> Unit = {},
     val onCancelTranscription: () -> Unit = {},
     val onAppendTranscript: () -> Unit = {},
 )
@@ -95,8 +105,20 @@ fun MealEditorSheet(
     aiConfigured: Boolean,
     actions: MealEditorActions,
     mediaStore: MealMediaStore? = null,
+    offlineSpeechAvailable: Boolean = true,
+    onlineSpeechAvailable: Boolean = true,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val canDismiss by rememberUpdatedState(!state.mediaBusy && !state.saving)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || canDismiss })
+    var discard by rememberSaveable(state.draftId) { mutableStateOf(false) }
+    if (discard) AlertDialog(
+        onDismissRequest = { discard = false },
+        title = { Text("Удалить черновик?") },
+        text = { Text("Введённые изменения и новые вложения будут удалены.") },
+        confirmButton = { TextButton(onClick = { discard = false; actions.onDiscard() }) { Text("Удалить") } },
+        dismissButton = { TextButton(onClick = { discard = false }) { Text("Оставить") } },
+    )
     val per100 = state.basis == EntryBasis.PER_100G
 
     ModalBottomSheet(
@@ -114,7 +136,7 @@ fun MealEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = if (state.isNew) "Приём пищи" else "Редактировать",
+                text = if (state.isNew) "Записать еду" else "Редактировать приём",
                 style = MaterialTheme.typography.titleLarge,
             )
 
@@ -149,6 +171,7 @@ fun MealEditorSheet(
                 }
             }
 
+            MealVoiceCapture(state, mediaStore, actions, offlineSpeechAvailable, onlineSpeechAvailable)
             OutlinedTextField(
                 value = state.name,
                 onValueChange = actions.onNameChange,
@@ -157,18 +180,18 @@ fun MealEditorSheet(
                 placeholder = { Text("Например: тарелка супа, хлеб и чай") },
                 minLines = 2, maxLines = 5,
                 enabled = !state.saving,
-                trailingIcon = { IconButton(onClick = actions.onRecord,
-                    enabled = !state.saving && !state.mediaBusy && !state.recording && state.audioPath == null) {
-                    Icon(Icons.Rounded.Mic, contentDescription = "Записать голосовое описание еды")
-                } },
             )
 
-            MealCaptureMedia(state, mediaStore, actions)
+            MealPhotoCapture(state, mediaStore, actions)
             Text("Можно сохранить описание, фото или голос. Вес и КБЖУ необязательны.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             FitButton(if (state.manualExpanded) "Скрыть вес и КБЖУ" else "Указать вес и КБЖУ вручную",
                 actions.onToggleManual, Modifier.fillMaxWidth(), kind = FitButtonKind.Plain, enabled = !state.saving)
 
+            if (state.name.isNotBlank() || state.audioPath != null || state.photoPath != null || state.manualExpanded) {
+                FitButton("Удалить черновик", { discard = true }, Modifier.fillMaxWidth(),
+                    kind = FitButtonKind.Plain, enabled = !state.saving && !state.mediaBusy && !state.recording)
+            }
             if (state.manualExpanded) {
 
             OutlinedTextField(

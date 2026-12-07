@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         appContainer.updater.onResume()
+        appContainer.diarySync.checkPlans()
     }
 
     private fun selectRequestedProfile(intent: Intent?) {

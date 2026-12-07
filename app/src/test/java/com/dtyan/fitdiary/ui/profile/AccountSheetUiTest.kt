@@ -75,11 +75,16 @@ class AccountSheetUiTest {
         }
         compose.onNodeWithContentDescription("Профиль и настройки").performClick()
         waitForText("Профиль и настройки")
-        for (label in listOf("Добавить участника", "Резервная копия", "Экспорт для Excel", "Расчёт КБЖУ через ИИ", "Обновления")) {
+        for (label in listOf("Участники дневника", "Синхронизация и разборы", "Копия и экспорт", "Расчёт КБЖУ через ИИ", "Обновления")) {
             compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
         }
         capture("account-sheet-320dp-font130")
 
+        compose.onNodeWithText("Копия и экспорт").performScrollTo().performClick()
+        compose.onNodeWithText("Полная копия дневника").assertIsDisplayed()
+        compose.onNodeWithText("Выбрать формат").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.onNodeWithText("Участники дневника").performScrollTo().performClick()
         compose.onNodeWithText("Добавить участника").performScrollTo().performClick()
         waitForText("Новый участник")
         compose.onNode(hasSetTextAction() and hasText("Имя")).performTextReplacement("Саша")

@@ -25,14 +25,22 @@ internal fun strengthLabel(strength: String): String? {
 
 /** Программа, чьё название начинается с той же метки: «C — контролируемый жим и тяга». Ровно одна, иначе null. */
 internal fun matchTemplate(strength: String, templates: List<WorkoutTemplate>): WorkoutTemplate? {
+    templates.singleOrNull { it.name.equals(strength.trim(), ignoreCase = true) }?.let { return it }
     val label = strengthLabel(strength) ?: return null
     return templates.filter { template -> strengthLabel(template.name) == label }.singleOrNull()
 }
 
-/** Самый свежий план профиля, день недели сегодняшней даты; повреждённый документ просто не показывается. */
-internal fun todayPlan(plans: List<ActivityPlan>, templates: List<WorkoutTemplate>, date: LocalDate): TodayPlan? {
-    val plan = plans.maxByOrNull { it.id } ?: return null
-    val parsed = runCatching { PlanBundleExchange.parse(plan.documentJson) }.getOrNull() ?: return null
-    val day = parsed.week.firstOrNull { it.dayOfWeek == date.dayOfWeek.value } ?: return null
-    return TodayPlan(parsed.name, day.dayOfWeek, day.morning, day.strength, day.home, matchTemplate(day.strength, templates))
+/** Resolve against the templates shipped with this plan when earlier revisions are still installed. */
+internal fun planWeek(plans: List<ActivityPlan>, templates: List<WorkoutTemplate>): Map<Int, TodayPlan> {
+    val latest = plans.maxByOrNull { it.id } ?: return emptyMap()
+    val document = runCatching { PlanBundleExchange.parse(latest.documentJson) }.getOrNull() ?: return emptyMap()
+    val names = document.templates.map { it.name }.toSet()
+    val current = templates.filter { it.name in names }
+    return document.week.associate { day ->
+        val template = matchTemplate(day.strength, current) ?: matchTemplate(day.strength, templates)
+        day.dayOfWeek to TodayPlan(document.name, day.dayOfWeek, day.morning, day.strength, day.home, template)
+    }
 }
+
+internal fun todayPlan(plans: List<ActivityPlan>, templates: List<WorkoutTemplate>, date: LocalDate): TodayPlan? =
+    planWeek(plans, templates)[date.dayOfWeek.value]

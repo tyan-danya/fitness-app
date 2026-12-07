@@ -58,7 +58,13 @@ data class SyncStatus(
     val message: String? = null,
     val reportsVersion: Long = 0,
     val snapshotSha256: String? = null,
+    val uploadQueued: Boolean = false,
+    val planRead: PlanRead = PlanRead.IDLE,
+    val planError: String? = null,
+    val lastPlansAt: Long = 0,
 )
+
+enum class PlanRead { IDLE, QUEUED, CHECKING }
 
 class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecretCipher()) {
     private val prefs = context.getSharedPreferences("fitdiary_sync", Context.MODE_PRIVATE)
@@ -69,10 +75,16 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
     private fun readStatus() = SyncStatus(
         signedIn = prefs.contains("token"), username = prefs.getString("username", "").orEmpty(),
         enabled = prefs.getBoolean("enabled", false), wifiOnly = prefs.getBoolean("wifiOnly", true),
-        lastSyncedAt = prefs.getLong("lastSyncedAt", 0), message = prefs.getString("message", null),
+        lastSyncedAt = prefs.getLong("lastSyncedAt", 0), message = prefs.getString("message", null)?.let(::readableSyncMessage),
         reportsVersion = prefs.getLong("reportsVersion", 0), snapshotSha256 = prefs.getString("snapshotSha256", null),
+        planError = prefs.getString("planError", null), lastPlansAt = prefs.getLong("lastPlansAt", 0),
     )
-    private fun refresh() { mutableStatus.value = readStatus().copy(busy = mutableStatus.value.busy) }
+    private fun refresh(resetWork: Boolean = false) {
+        val saved = readStatus()
+        val active = mutableStatus.value
+        mutableStatus.value = if (resetWork || !saved.enabled || !saved.signedIn) saved
+            else saved.copy(busy = active.busy, uploadQueued = active.uploadQueued, planRead = active.planRead)
+    }
     @Synchronized fun session(): SyncSession? {
         val encrypted = prefs.getString("token", null) ?: return null
         return runCatching {
@@ -99,20 +111,24 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
             .putString("boundAccountId", accountId).putString("username", username)
             .putString("deviceId", deviceId).putString("generation", UUID.randomUUID().toString())
             .putLong("reportsVersion", status.value.reportsVersion + 1)
-            .putBoolean("enabled", true).remove("message").commit()) { "Не удалось сохранить подключение" }
-        refresh()
+            .putBoolean("enabled", true).remove("message").remove("planError").remove("lastPlansAt").commit()) { "Не удалось сохранить подключение" }
+        refresh(resetWork = true)
     }
     @Synchronized fun isCurrent(session: SyncSession): Boolean =
         prefs.getString("accountId", null) == session.accountId &&
             prefs.getString("generation", null) == session.generation && prefs.contains("token")
     @Synchronized fun clearSession(message: String? = null) {
         planFile.delete(); memoryPlans = null
-        val persisted = prefs.edit().remove("token").remove("generation").remove("reports").putBoolean("enabled", false)
+        val persisted = prefs.edit().remove("token").remove("generation").remove("reports")
+            .remove("planError").remove("lastPlansAt").putBoolean("enabled", false)
             .putLong("reportsVersion", status.value.reportsVersion + 1)
             .putString("message", message).commit()
         // Binding, device ID and history deliberately survive logout.
         refresh()
         check(persisted) { "Не удалось сохранить выход из учётной записи" }
+    }
+    @Synchronized fun expireSession(session: SyncSession) {
+        if (isCurrent(session)) clearSession("Сессия закончилась. Войдите снова. Записи сохранены на телефоне.")
     }
     @Synchronized fun setEnabled(value: Boolean) {
         require(!value || session() != null) { "Сначала войдите в учётную запись" }
@@ -125,7 +141,24 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
         refresh()
         check(persisted) { "Не удалось сохранить настройку сети" }
     }
-    fun setBusy(value: Boolean) { mutableStatus.value = mutableStatus.value.copy(busy = value) }
+    @Synchronized fun uploadQueued(session: SyncSession) {
+        if (isCurrent(session) && status.value.enabled && !status.value.busy)
+            mutableStatus.value = status.value.copy(uploadQueued = true)
+    }
+    @Synchronized fun setBusy(session: SyncSession, value: Boolean) {
+        if (isCurrent(session) && status.value.enabled)
+            mutableStatus.value = status.value.copy(busy = value, uploadQueued = false)
+    }
+    @Synchronized fun setPlanRead(session: SyncSession, read: PlanRead) {
+        if (isCurrent(session) && status.value.enabled)
+            mutableStatus.value = status.value.copy(planRead = read)
+    }
+    @Synchronized fun planError(session: SyncSession, message: String) {
+        if (isCurrent(session) && status.value.enabled) {
+            prefs.edit().putString("planError", message).apply()
+            refresh()
+        }
+    }
     @Synchronized fun message(session: SyncSession?, value: String?) {
         if (session != null && !isCurrent(session)) return
         prefs.edit().putString("message", value).commit(); refresh()
@@ -141,7 +174,8 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
     }
     @Synchronized fun cacheReports(session: SyncSession, json: String) {
         if (isCurrent(session)) {
-            check(prefs.edit().putString("reports", json).putLong("reportsVersion", status.value.reportsVersion + 1).commit())
+            check(prefs.edit().putString("reports", json).putLong("reportsVersion", status.value.reportsVersion + 1)
+                .putLong("lastPlansAt", System.currentTimeMillis()).remove("planError").commit())
             refresh()
         }
     }

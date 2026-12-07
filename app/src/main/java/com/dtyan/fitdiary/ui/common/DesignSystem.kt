@@ -82,7 +82,7 @@ object FitDimens {
     val ScreenPadding = 16.dp
     val CardPadding = 16.dp
     val ItemGap = 12.dp
-    val ButtonHeight = 52.dp
+    val ButtonHeight = 48.dp
     val CompactButtonHeight = 40.dp
     val TileHeight = 92.dp
 
@@ -152,19 +152,19 @@ fun FitButton(
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
     when (kind) {
-        FitButtonKind.Filled -> Button(onClick, sized, active, contentPadding = padding,
+        FitButtonKind.Filled -> Button(onClick, sized, active, shape = MaterialTheme.shapes.small, contentPadding = padding,
             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
             content = content)
-        FitButtonKind.Tonal -> FilledTonalButton(onClick, sized, active, contentPadding = padding,
+        FitButtonKind.Tonal -> FilledTonalButton(onClick, sized, active, shape = MaterialTheme.shapes.small, contentPadding = padding,
             colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.container, contentColor = colors.onContainer),
             content = content)
-        FitButtonKind.Outlined -> OutlinedButton(onClick, sized, active, contentPadding = padding,
+        FitButtonKind.Outlined -> OutlinedButton(onClick, sized, active, shape = MaterialTheme.shapes.small, contentPadding = padding,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
             border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outlineVariant),
             content = content)
-        FitButtonKind.Plain -> TextButton(onClick, sized, active, contentPadding = padding,
+        FitButtonKind.Plain -> TextButton(onClick, sized, active, shape = MaterialTheme.shapes.small, contentPadding = padding,
             colors = ButtonDefaults.textButtonColors(contentColor = colors.accent), content = content)
-        FitButtonKind.Danger -> OutlinedButton(onClick, sized, active, contentPadding = padding,
+        FitButtonKind.Danger -> OutlinedButton(onClick, sized, active, shape = MaterialTheme.shapes.small, contentPadding = padding,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = if (active) 0.6f else 0.3f)),
             content = content)
@@ -226,7 +226,8 @@ fun FitCard(
     val clickable = if (onClick != null) {
         Modifier.pressScale().clip(shape).clickable(onClickLabel = onClickLabel, role = Role.Button, onClick = onClick)
     } else Modifier
-    Surface(modifier = modifier.fillMaxWidth().then(clickable), shape = shape, color = color, contentColor = contentColor) {
+    Surface(modifier = modifier.fillMaxWidth().then(clickable), shape = shape, color = color, contentColor = contentColor,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.padding(contentPadding), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
     }
 }

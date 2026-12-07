@@ -85,7 +85,8 @@ class WorkoutUiSmokeTest {
 
     @Test fun home_startsGroupFromParticipantChooser() {
         render { AppRoot() }
-        waitForText("Тренироваться вместе")
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("home-list").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("home-list").performScrollToNode(hasText("Тренироваться вместе"))
         capture("home-320dp-font130")
         compose.onNodeWithText("Тренироваться вместе").performScrollTo().performClick()
         waitForText("Кто тренируется?")
@@ -115,14 +116,14 @@ class WorkoutUiSmokeTest {
         waitForText("Миша")
         compose.waitForIdle()
         compose.onNodeWithText("Обновления ФитДневника").assertDoesNotExist()
-        compose.onNodeWithText("Мои программы").assertExists()
+        compose.onNodeWithTag("tab-programs").assertExists()
     }
 
     @Test fun templates_editorAddsCatalogExercise_andSavesAtNarrowWidth() {
         render { AppRoot() }
-        waitForText("Мои программы")
-        compose.onNodeWithText("Мои программы").performScrollTo().performClick()
-        waitForText("Создать программу")
+        waitForText("Программы")
+        compose.onNodeWithTag("tab-programs").performClick()
+        compose.onNodeWithTag("program-library").performScrollToNode(hasText("Создать программу"))
         compose.onNodeWithText("Создать программу").performClick()
         waitForText("Название программы")
         compose.onNode(hasSetTextAction() and hasText("Название программы")).performTextReplacement("Моя первая программа")
@@ -135,7 +136,7 @@ class WorkoutUiSmokeTest {
         capture("template-editor-320dp-font130")
         compose.onNodeWithText("Сохранить программу").performClick()
         waitForText("Программа сохранена")
-        compose.onNodeWithText("Моя первая программа").assertExists()
+        compose.onNodeWithTag("program-library").performScrollToNode(hasContentDescription("Начать по программе: Моя первая программа"))
         runBlocking(Dispatchers.IO) {
             val template = container.templateRepository.observeTemplates(1).first().single()
             val row = container.templateRepository.getTemplate(template.id)!!.items.single()
@@ -143,6 +144,31 @@ class WorkoutUiSmokeTest {
             assertThat(row.targetSets).isEqualTo(3)
             assertThat(row.targetReps).isEqualTo(8)
             assertThat(container.database.workoutDao().getActiveOnce(1)).isNull()
+        }
+    }
+
+    @Test fun libraryPlayStartsOnlyTheOwnerWithOneTap() {
+        val templateId = runBlocking(Dispatchers.IO) {
+            container.templateRepository.create("Верх", listOf(TemplatePlanItem(exerciseId, 3, 8)), athleteId = 1)
+        }
+        var opened = 0L
+        render { TemplatesScreen(onBack = {}, onOpenWorkout = { opened = it }, isTab = true) }
+        waitForText("Верх")
+        val label = "Начать по программе: Верх"
+        compose.onNodeWithTag("program-library").performScrollToNode(hasContentDescription(label))
+        val play = compose.onNodeWithContentDescription(label)
+        val bounds = play.getUnclippedBoundsInRoot()
+        assertThat(bounds.width.value).isAtLeast(48f)
+        assertThat(bounds.height.value).isAtLeast(48f)
+        compose.onNodeWithText("Начать", substring = false).assertDoesNotExist()
+        compose.onNodeWithTag("program-details-$templateId").assertExists()
+        play.performClick()
+        compose.waitUntil(10_000) { compose.waitForIdle(); opened > 0 }
+        compose.onNodeWithText("Кто тренируется?").assertDoesNotExist()
+        runBlocking(Dispatchers.IO) {
+            assertThat(container.database.workoutDao().getActiveOnce(1)?.id).isEqualTo(opened)
+            assertThat(container.database.workoutDao().getActiveOnce(friendId)).isNull()
+            assertThat(container.workoutRepository.observePlan(opened).first().single().targetReps).isEqualTo(8)
         }
     }
 
@@ -156,13 +182,15 @@ class WorkoutUiSmokeTest {
             second
         }
         render { AppRoot() }
-        waitForText("Мои программы")
-        compose.onNodeWithText("Мои программы").performScrollTo().performClick()
-        waitForText("День А")
-        compose.onNodeWithText("Начать по программе").performScrollTo().performClick()
+        waitForText("Программы")
+        compose.onNodeWithTag("tab-programs").performClick()
+        compose.onNodeWithTag("program-library").performScrollToNode(hasContentDescription("Начать по программе: День А"))
+        compose.onNode(hasText("День А") and hasClickAction()).performClick()
+        compose.onNodeWithTag("program-library").performScrollToNode(hasText("Вместе"))
+        compose.onNodeWithText("Вместе").performClick()
         waitForText("Кто тренируется?")
         compose.onNodeWithText("Миша").performClick()
-        compose.onAllNodesWithText("Начать по программе").onLast().performClick()
+        compose.onNodeWithText("Тренироваться вместе").performClick()
         waitForText("Следующее: Жим лёжа")
         compose.onNodeWithText("План: 0 из 2").assertExists()
         capture("guided-workout-320dp-font130")

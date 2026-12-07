@@ -41,6 +41,8 @@ class SyncStoreTest {
         store.uploaded(old, "stale", 99)
         store.cacheReports(old, "other reports")
         store.message(old, "old failure")
+        store.expireSession(old)
+        assertThat(store.session()?.token).isEqualTo("second")
         assertThat(store.status.value.lastSyncedAt).isEqualTo(0)
         assertThat(store.status.value.message).isNull()
         assertThat(store.reportsJson()).doesNotContain("other reports")
@@ -84,5 +86,32 @@ class SyncStoreTest {
         val first = store.session()!!
         assertThat(runCatching { store.connect(owner, "owner", "  ") }.isFailure).isTrue()
         assertThat(store.isCurrent(first)).isTrue()
+    }
+
+    @Test fun enabledLegacyAccountKeepsItsFullSyncAndCachedReportsOnUpgrade() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val generation = UUID.randomUUID().toString()
+        val deviceId = UUID.randomUUID().toString()
+        val reports = """{"reports":[{"title":"Saved report"}]}"""
+        context.getSharedPreferences("fitdiary_sync", Context.MODE_PRIVATE).edit()
+            .putString("accountId", owner).putString("boundAccountId", owner)
+            .putString("token", cipher.encrypt("previous-token")).putString("username", "owner")
+            .putString("generation", generation).putString("deviceId", deviceId)
+            .putBoolean("enabled", true).putBoolean("wifiOnly", false)
+            .putString("fingerprint", "existing-backup").putString("snapshotSha256", "previous-snapshot")
+            .putLong("lastSyncedAt", 12345).putLong("reportsVersion", 5).putString("reports", reports)
+            .putString("message", "Unable to resolve host").commit()
+
+        val upgraded = SyncStore(context, cipher)
+        val session = requireNotNull(upgraded.session())
+        assertThat(session).isEqualTo(SyncSession(owner, "owner", "previous-token", generation, deviceId))
+        assertThat(upgraded.status.value.enabled).isTrue()
+        assertThat(upgraded.status.value.wifiOnly).isFalse()
+        assertThat(upgraded.status.value.lastSyncedAt).isEqualTo(12345L)
+        assertThat(upgraded.status.value.snapshotSha256).isEqualTo("previous-snapshot")
+        assertThat(upgraded.fingerprint(session)).isEqualTo("existing-backup")
+        assertThat(upgraded.reportsJson()).isEqualTo(reports)
+        assertThat(upgraded.status.value.lastPlansAt).isEqualTo(0L)
+        assertThat(upgraded.status.value.message).contains("адрес сервера")
     }
 }

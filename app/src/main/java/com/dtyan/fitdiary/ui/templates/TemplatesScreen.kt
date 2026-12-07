@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,13 +28,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ListAlt
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -75,9 +80,12 @@ import com.dtyan.fitdiary.data.db.TemplateItemRef
 import com.dtyan.fitdiary.data.db.WorkoutTemplate
 import com.dtyan.fitdiary.data.repo.PlanBundleRepository
 import com.dtyan.fitdiary.export.PlanBundleExchange
-import com.dtyan.fitdiary.ui.sync.AccountPlansDialog
-import com.dtyan.fitdiary.ui.sync.DiarySyncDialog
-import com.dtyan.fitdiary.ui.sync.rememberAccountPlanCards
+import com.dtyan.fitdiary.ui.sync.AccountPlansBanner
+import com.dtyan.fitdiary.ui.common.TabHeader
+import com.dtyan.fitdiary.ui.common.Format
+import com.dtyan.fitdiary.ui.home.todayPlan
+import com.dtyan.fitdiary.domain.WorkoutKind
+import java.time.LocalDate
 import com.dtyan.fitdiary.domain.ExerciseGuides
 import com.dtyan.fitdiary.ui.common.DetailTopBar
 import com.dtyan.fitdiary.ui.common.DislikeToggle
@@ -89,7 +97,6 @@ import com.dtyan.fitdiary.ui.common.FitButtonRow
 import com.dtyan.fitdiary.ui.common.FitCard
 import com.dtyan.fitdiary.ui.common.FitSection
 import com.dtyan.fitdiary.ui.common.FitSectionScope
-import com.dtyan.fitdiary.ui.common.IconBadge
 import com.dtyan.fitdiary.ui.common.MenuAction
 import com.dtyan.fitdiary.ui.common.OverflowMenu
 import com.dtyan.fitdiary.ui.common.sectionColors
@@ -101,6 +108,8 @@ fun TemplatesScreen(
     onBack: () -> Unit,
     onOpenWorkout: (Long) -> Unit,
     sourceWorkoutId: Long? = null,
+    isTab: Boolean = false,
+    onEditorMode: (Boolean) -> Unit = {},
 ) = FitSectionScope(FitSection.WORKOUT) {
     val container = LocalContext.current.appContainer
     var ownerId by remember(sourceWorkoutId) {
@@ -121,7 +130,7 @@ fun TemplatesScreen(
             Text(loadError ?: "Загружаем программу…", style = MaterialTheme.typography.titleMedium)
             FitButton("Назад", onBack, kind = FitButtonKind.Outlined)
         }
-    } else TemplateScreenContent(resolvedOwner, onBack, onOpenWorkout, sourceWorkoutId)
+    } else TemplateScreenContent(resolvedOwner, onBack, onOpenWorkout, sourceWorkoutId, isTab, onEditorMode)
 }
 
 @Composable
@@ -130,6 +139,8 @@ private fun TemplateScreenContent(
     onBack: () -> Unit,
     onOpenWorkout: (Long) -> Unit,
     sourceWorkoutId: Long?,
+    isTab: Boolean,
+    onEditorMode: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val container = context.appContainer
@@ -149,14 +160,10 @@ private fun TemplateScreenContent(
     val preview by vm.preview.collectAsStateWithLifecycle()
     val planPreview by vm.planPreview.collectAsStateWithLifecycle()
     val schedules by vm.schedules.collectAsStateWithLifecycle()
-    val accountPlans by rememberAccountPlanCards(container.diarySync)
-    var showAccountPlans by remember { mutableStateOf(false) }
-    var showSyncSettings by remember { mutableStateOf(false) }
-    val newPlanCount = remember(accountPlans, schedules, ownerId) {
-        accountPlans.cards.count { item -> item.delivery?.let {
-            it.diaryId == container.settings.diaryId && it.athleteId == ownerId && schedules.none { saved -> saved.planKey == it.plan.key }
-        } == true }
-    }
+    val today = LocalDate.now()
+    val planned = remember(schedules, templates, today) { todayPlan(schedules, templates, today) }
+    val activeWorkout by remember(ownerId) { container.database.workoutDao().observeActive(ownerId) }
+        .collectAsStateWithLifecycle(null)
     val profiles by container.profiles.profiles.collectAsStateWithLifecycle(emptyList())
     val allProfiles by container.profiles.allProfiles.collectAsStateWithLifecycle(emptyList())
     val ownerName = allProfiles.firstOrNull { it.id == ownerId }?.name ?: "Участник"
@@ -189,13 +196,21 @@ private fun TemplateScreenContent(
             else -> onBack()
         }
     }
-    BackHandler { back() }
+    val editing = choosingExercises || draft != null
+    if (isTab) androidx.compose.runtime.DisposableEffect(editing) {
+        onEditorMode(editing)
+        onDispose { onEditorMode(false) }
+    }
+    BackHandler(enabled = !isTab || choosingExercises || draft != null || busy) { back() }
 
     Scaffold(
         modifier = Modifier.imePadding(),
         contentWindowInsets = WindowInsets(0.dp),
         topBar = {
-            DetailTopBar(
+            if (isTab && !choosingExercises && draft == null) TabHeader(
+                title = "Программы",
+                subtitle = "Тренировки и расписание",
+            ) else DetailTopBar(
                 title = when {
                     choosingExercises && replacingId != null -> "Замена упражнения"
                     choosingExercises -> "Выбрать упражнения"
@@ -243,25 +258,65 @@ private fun TemplateScreenContent(
                 modifier = Modifier.padding(padding),
             )
             else -> LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize().padding(padding).testTag("program-library"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                item("actions") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FitButton(if (newPlanCount > 0) "Планы из аккаунта · новых: $newPlanCount" else "Планы из аккаунта",
-                            { showAccountPlans = true }, modifier = Modifier.fillMaxWidth(),
-                            kind = if (newPlanCount > 0) FitButtonKind.Filled else FitButtonKind.Outlined)
-                        FitButtonRow(
-                            first = { m -> FitButton("Создать программу", vm::newTemplate, m, icon = Icons.Rounded.Add, enabled = !busy) },
-                            second = { m ->
-                                FitButton("Импортировать JSON", { importPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                                    m, kind = FitButtonKind.Outlined, icon = Icons.Rounded.FileDownload, enabled = !busy)
-                            },
-                            minWidthForRow = 340.dp,
-                        )
-                        StatusText(busy, error, message.takeUnless { planUpdated })
+                val active = activeWorkout
+                val suggested = planned?.template ?: templates.firstOrNull().takeIf { planned == null }
+                if (active != null) item("active") {
+                    ProgramSpotlight(
+                        label = "Сейчас в зале",
+                        name = if (active.kind == WorkoutKind.MORNING) "Утреннее занятие" else "Текущая тренировка",
+                        detail = "$ownerName · с ${Format.time(active.startedAt)}",
+                        playLabel = "Продолжить тренировку: $ownerName", enabled = !busy,
+                        onPlay = { onOpenWorkout(active.id) },
+                    )
+                } else if (suggested != null) item("suggested") {
+                    ProgramSpotlight(
+                        label = if (planned != null) "По расписанию сегодня" else "Быстрый старт",
+                        name = suggested.name,
+                        detail = itemsByTemplate[suggested.id].orEmpty().take(2).joinToString(" · ") { it.name },
+                        playLabel = "Запустить: ${suggested.name}", enabled = !busy,
+                        onPlay = { vm.start(suggested.id, listOf(ownerId), onOpenWorkout) },
+                    )
+                } else if (planned != null) item("today") {
+                    FitCard(color = sectionColors().container, contentColor = sectionColors().onContainer) {
+                        Text("Сегодня по расписанию", style = MaterialTheme.typography.labelLarge)
+                        Text(planned.strength, style = MaterialTheme.typography.titleMedium)
                     }
                 }
+                if (ownerId == container.profiles.activeId.value) item("incoming") {
+                    AccountPlansBanner(modifier = Modifier.fillMaxWidth())
+                }
+                if (busy || error != null || (message != null && !planUpdated)) item("status") {
+                    StatusText(busy, error, message.takeUnless { planUpdated })
+                }
+                item("library") { Text("Мои программы", style = MaterialTheme.typography.titleLarge) }
+                if (templates.isEmpty()) item("empty") {
+                    Text("Создайте программу или добавьте готовый план из аккаунта.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(templates, key = { it.id }) { template ->
+                    TemplateCard(template, itemsByTemplate[template.id].orEmpty(), dislikedIds, busy,
+                        canStart = active == null,
+                        onStart = { vm.start(template.id, listOf(ownerId), onOpenWorkout) },
+                        onGroupStart = { participants = listOf(ownerId); startId = template.id },
+                        onEdit = { vm.edit(template.id) },
+                        onExport = { vm.prepareExport(template.id) { exportPicker.launch(it) } },
+                        onDelete = { deleteId = template.id })
+                }
+                item("actions") {
+                    FitButtonRow(
+                        first = { m -> FitButton("Создать программу", vm::newTemplate, m, icon = Icons.Rounded.Add, enabled = !busy) },
+                        second = { m ->
+                            FitButton("Импортировать JSON", { importPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                                m, kind = FitButtonKind.Outlined, icon = Icons.Rounded.FileDownload, enabled = !busy)
+                        },
+                        minWidthForRow = 340.dp,
+                    )
+                }
+                if (schedules.isNotEmpty()) item("week-title") { Text("Расписание", style = MaterialTheme.typography.titleLarge) }
                 items(schedules, key = { "schedule_${it.id}" }) { schedule ->
                     val parsed = remember(schedule.documentJson) { runCatching { PlanBundleExchange.parse(schedule.documentJson) }.getOrNull() }
                     FitCard {
@@ -275,17 +330,6 @@ private fun TemplateScreenContent(
                         FitButton("Удалить расписание", { deleteScheduleId = schedule.id }, kind = FitButtonKind.Plain, compact = true,
                             icon = Icons.Rounded.Delete, enabled = !busy)
                     }
-                }
-                if (templates.isEmpty()) item("empty") {
-                    Text("Здесь появятся программы, по которым можно начать тренировку.",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                items(templates, key = { it.id }) { template ->
-                    TemplateCard(template, itemsByTemplate[template.id].orEmpty(), dislikedIds, busy,
-                        onStart = { participants = listOf(ownerId); startId = template.id },
-                        onEdit = { vm.edit(template.id) },
-                        onExport = { vm.prepareExport(template.id) { exportPicker.launch(it) } },
-                        onDelete = { deleteId = template.id })
                 }
             }
         }
@@ -326,7 +370,7 @@ private fun TemplateScreenContent(
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }, confirmButton = { TextButton(enabled = !busy, onClick = { vm.start(id, participants) { startId = null; onOpenWorkout(it) } }) {
-            Text(if (busy) "Готовим…" else "Начать по программе")
+            Text(if (busy) "Готовим…" else "Тренироваться вместе")
         } }, dismissButton = { TextButton(enabled = !busy, onClick = { startId = null }) { Text("Отмена") } }) }
 
     preview?.let { imported -> AlertDialog(onDismissRequest = vm::dismissPreview,
@@ -351,11 +395,6 @@ private fun TemplateScreenContent(
         }, confirmButton = { TextButton(onClick = vm::importPreview, enabled = !busy) { Text(if (busy) "Импортируем…" else "Импортировать") } },
         dismissButton = { TextButton(onClick = vm::dismissPreview, enabled = !busy) { Text("Отмена") } }) }
 
-    if (showSyncSettings) {
-        DiarySyncDialog(container.diarySync, onDismiss = { showSyncSettings = false })
-    } else if (showAccountPlans) {
-        AccountPlansDialog(container.diarySync, onOpenSync = { showSyncSettings = true }, onDismiss = { showAccountPlans = false })
-    }
     planPreview?.let { imported -> AlertDialog(onDismissRequest = vm::dismissPreview,
         title = { Text("Загрузить план недели?") },
         text = {
@@ -396,20 +435,48 @@ private fun StatusText(busy: Boolean, error: String?, message: String?) {
     message?.let { Text(it, color = sectionColors().accent, style = MaterialTheme.typography.bodyMedium) }
 }
 
-/** Карточка программы: состав виден сразу, упражнения с «Не нравится» помечены и ведут к замене. */
 @Composable
-private fun TemplateCard(template: WorkoutTemplate, items: List<TemplateItemRef>, disliked: Set<Long>, busy: Boolean,
-    onStart: () -> Unit, onEdit: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit) {
-    FitCard(spacing = 12.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            IconBadge(Icons.AutoMirrored.Rounded.ListAlt)
-            Text(template.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            OverflowMenu(listOf(
-                MenuAction("Изменить", Icons.Rounded.Edit, onClick = onEdit),
-                MenuAction("Экспорт в файл", Icons.Rounded.IosShare, onClick = onExport),
-                MenuAction("Удалить", Icons.Rounded.Delete, destructive = true, onClick = onDelete),
-            ), contentDescription = "Действия: ${template.name}", enabled = !busy)
+private fun ProgramPlayButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    FilledIconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp), shape = CircleShape) {
+        Icon(Icons.Rounded.PlayArrow, contentDescription = label, modifier = Modifier.size(26.dp))
+    }
+}
+
+@Composable
+private fun ProgramSpotlight(label: String, name: String, detail: String, playLabel: String, enabled: Boolean, onPlay: () -> Unit) {
+    FitCard(color = sectionColors().container, contentColor = sectionColors().onContainer,
+        contentPadding = PaddingValues(18.dp), spacing = 12.dp) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(name, style = MaterialTheme.typography.headlineSmall)
+                if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium)
+            }
+            ProgramPlayButton(playLabel, enabled, onPlay)
         }
+    }
+}
+
+@Composable
+internal fun TemplateCard(template: WorkoutTemplate, items: List<TemplateItemRef>, disliked: Set<Long>, busy: Boolean,
+    canStart: Boolean, onStart: () -> Unit, onGroupStart: () -> Unit, onEdit: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit) {
+    var expanded by rememberSaveable(template.id) { mutableStateOf(false) }
+    FitCard(contentPadding = PaddingValues(14.dp), spacing = 14.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.weight(1f).heightIn(min = 48.dp).testTag("program-details-${template.id}")
+                .clickable(onClickLabel = if (expanded) "Свернуть программу" else "Состав и действия") { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(template.name, style = MaterialTheme.typography.titleMedium)
+                    Text("Упражнений: ${items.size}", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null, modifier = Modifier.size(20.dp))
+            }
+            ProgramPlayButton("Начать по программе: ${template.name}", !busy && canStart, onStart)
+        }
+        if (!expanded) return@FitCard
         if (items.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             items.forEachIndexed { index, item ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -426,7 +493,15 @@ private fun TemplateCard(template: WorkoutTemplate, items: List<TemplateItemRef>
                 color = MaterialTheme.colorScheme.error)
             FitButton("Подобрать замену", onEdit, kind = FitButtonKind.Tonal, compact = true, icon = Icons.Rounded.SwapHoriz, enabled = !busy)
         }
-        FitButton("Начать по программе", onStart, Modifier.fillMaxWidth(), icon = Icons.Rounded.PlayArrow, enabled = !busy)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FitButton("Вместе", onGroupStart, modifier = Modifier.weight(1f), kind = FitButtonKind.Tonal,
+                icon = Icons.Rounded.Group, enabled = !busy && canStart)
+            OverflowMenu(listOf(
+                MenuAction("Изменить", Icons.Rounded.Edit, onClick = onEdit),
+                MenuAction("Экспорт в файл", Icons.Rounded.IosShare, onClick = onExport),
+                MenuAction("Удалить", Icons.Rounded.Delete, destructive = true, onClick = onDelete),
+            ), contentDescription = "Действия: ${template.name}", enabled = !busy)
+        }
     }
 }
 

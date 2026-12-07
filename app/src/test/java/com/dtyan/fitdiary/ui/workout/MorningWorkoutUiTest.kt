@@ -81,7 +81,8 @@ class MorningWorkoutUiTest {
                 FitDiaryTheme(darkTheme = false) { Box(Modifier.fillMaxSize()) { AppRoot() } }
             }
         }
-        waitFor("Утреннее занятие")
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("home-list").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("home-list").performScrollToNode(hasText("Утреннее занятие"))
         compose.onNodeWithText("Утреннее занятие").performScrollTo().assertIsDisplayed().performClick()
         waitFor("Записать ходьбу")
         compose.onNodeWithText("Результат для: Даня").assertExists()

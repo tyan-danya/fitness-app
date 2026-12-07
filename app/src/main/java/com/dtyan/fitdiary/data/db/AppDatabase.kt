@@ -22,6 +22,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun measurementDao(): MeasurementDao
     abstract fun templateDao(): TemplateDao
     abstract fun activityDao(): ActivityDao
+    abstract fun journalDao(): JournalDao
 
     companion object {
         /** v2: у упражнений появились вид оборудования и фото тренажёра. */

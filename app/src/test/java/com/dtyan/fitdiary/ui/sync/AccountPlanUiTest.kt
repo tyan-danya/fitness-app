@@ -66,11 +66,11 @@ class AccountPlanUiTest {
         val latest = buildJsonObject { put("reports", JsonArray(emptyList())) }
         store.cacheReportHistory(session, FetchedReports(latest, CachedPlanReports(reportId, listOf(report))))
         compose.setContent { FitDiaryTheme { AccountPlansDialog(sync, onOpenSync = {}, onDismiss = {}) } }
-        compose.waitUntil(15_000) { compose.onAllNodesWithText("Загрузить план").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(15_000) { compose.onAllNodesWithText("Добавить в мои программы").fetchSemanticsNodes().isNotEmpty() }
         runBlocking(Dispatchers.IO) {
             assertThat(container.templateRepository.observeTemplates(athleteId).first()).isEmpty()
         }
-        compose.onNodeWithText("Загрузить план").performScrollTo().performClick()
+        compose.onNodeWithText("Добавить в мои программы").performScrollTo().performClick()
         compose.waitUntil(15_000) {
             runBlocking(Dispatchers.IO) { container.database.activityDao().getPlanByKey("example-week", athleteId) != null }
         }

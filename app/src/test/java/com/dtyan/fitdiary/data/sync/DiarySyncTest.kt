@@ -22,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -65,11 +66,35 @@ class DiarySyncTest {
         assertThat(store.status.value.lastSyncedAt).isGreaterThan(0)
         assertThat(File(context.noBackupFilesDir, "private-sync/pending.zip").exists()).isFalse()
     }
-    @Test fun unchangedDiaryPollsReportsWithoutUploadingAnotherSnapshot() = runBlocking {
+    @Test fun backToBackWorkersReuseFreshReportsWithoutUploadingAnotherSnapshot() = runBlocking {
         send()
         send()
         assertThat(api.puts).hasSize(1)
-        assertThat(api.reportReads).isEqualTo(2)
+        assertThat(api.reportReads).isEqualTo(1)
+        assertThat(store.status.value.lastPlansAt).isGreaterThan(0)
+        assertThat(store.reportsJson()).contains("Synthetic report")
+    }
+    @Test fun failingSnapshotCannotHideFreshlyReceivedReports() = runBlocking {
+        api.loseNextResponse = true
+        try { send(); error("Expected upload failure") } catch (_: IOException) { }
+        assertThat(store.reportsJson()).contains("Synthetic report")
+        assertThat(store.status.value.planRead).isEqualTo(PlanRead.IDLE)
+        assertThat(store.status.value.planError).isNull()
+        assertThat(store.status.value.message).isNotNull()
+    }
+    @Test fun failingReportReadPreservesCacheAndSuccessfulRetryClearsTheReadableError() = runBlocking {
+        val session = store.session()!!
+        store.cacheReports(session, """{"reports":[{"title":"Previous cached report"}]}""")
+        store.planError(session, "Try again")
+        api.reportsFail = true
+        try { send(); error("Expected DNS failure") } catch (_: UnknownHostException) { }
+        assertThat(store.status.value.planError).contains("адрес сервера")
+        assertThat(store.status.value.planError).doesNotContain("synthetic.invalid")
+        assertThat(store.status.value.planRead).isEqualTo(PlanRead.IDLE)
+        assertThat(store.reportsJson()).contains("Previous cached report")
+        api.reportsFail = false
+        send()
+        assertThat(store.status.value.planError).isNull()
         assertThat(store.reportsJson()).contains("Synthetic report")
     }
     @Test fun previousSessionWorkerDoesNotTouchNetworkAfterRelogin() = runBlocking {
@@ -98,6 +123,7 @@ class DiarySyncTest {
         var revision = 0L
         var requests = 0
         var reportReads = 0
+        var reportsFail = false
         var loseNextResponse = false
         var onSnapshotRead: (() -> Unit)? = null
         val puts = mutableListOf<Triple<String?, String, Long?>>()
@@ -107,6 +133,7 @@ class DiarySyncTest {
             requests++
             if (method == "GET" && path.startsWith("/reports")) {
                 reportReads++
+                if (reportsFail) throw UnknownHostException("Unable to resolve host synthetic.invalid")
                 return Json.parseToJsonElement("""{"reports":[{"title":"Synthetic report","body":"Test only"}]}""").jsonObject
             }
             if (method == "GET" && path.endsWith("/snapshot")) {

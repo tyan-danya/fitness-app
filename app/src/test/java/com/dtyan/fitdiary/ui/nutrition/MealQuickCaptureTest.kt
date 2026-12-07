@@ -13,6 +13,7 @@ import com.dtyan.fitdiary.data.audio.MealAudioTranscriber
 import com.dtyan.fitdiary.data.audio.MealTranscription
 import com.dtyan.fitdiary.data.audio.WavPcm
 import com.dtyan.fitdiary.data.db.AppDatabase
+import com.dtyan.fitdiary.data.db.Meal
 import com.dtyan.fitdiary.data.repo.NutritionRepository
 import com.google.common.truth.Truth.assertThat
 import java.io.File
@@ -94,6 +95,49 @@ class MealQuickCaptureTest {
         assertThat(restored.saving).isFalse()
         owner.value = 2
         assertThat(vm(SavedStateHandle(mapOf("mealDraft" to MealDraftCodec.encode(state)))).editor.value).isNull()
+    }
+
+    @Test fun closingSheetKeepsDraftForItsProfileAndDayAndSaveRemovesIt() = runTest {
+        val saved = SavedStateHandle()
+        val original = vm(saved)
+        original.openAddEditor()
+        original.onEditorNameChange("Салат и чай")
+        val day = original.selectedDay.value
+        original.keepDraft()
+        advanceUntilIdle()
+        assertThat(original.editor.value).isNull()
+        assertThat(original.hasParkedDraft(day)).isTrue()
+        assertThat(original.hasParkedDraft(day.minusDays(1))).isFalse()
+        owner.value = 2
+        advanceUntilIdle()
+        assertThat(original.hasParkedDraft(day)).isFalse()
+        owner.value = 1
+        advanceUntilIdle()
+        val restored = vm(saved)
+        restored.openAddEditor()
+        assertThat(restored.editor.value!!.name).isEqualTo("Салат и чай")
+        restored.saveEditor()
+        advanceUntilIdle()
+        assertThat(repo.getAllOnce().single().name).isEqualTo("Салат и чай")
+        assertThat(restored.hasParkedDraft(day)).isFalse()
+    }
+
+    @Test fun journalOpensOnlyTheSelectedMealOrANewDraftOnThatDay() = runTest {
+        val vm = vm()
+        val day = vm.selectedDay.value.minusDays(2).toEpochDay()
+        val row = Meal(epochDay = day, timestamp = 10L, name = "Каша", calories = 0,
+            proteinG = 0.0, fatG = 0.0, carbsG = 0.0, athleteId = owner.value)
+        val ownId = db.mealDao().insert(row)
+        val foreignId = db.mealDao().insert(row.copy(athleteId = 2L))
+        vm.openRequestedDay(day, foreignId)
+        assertThat(vm.editor.value).isNull()
+        vm.openRequestedDay(day + 1, ownId)
+        assertThat(vm.editor.value).isNull()
+        vm.openRequestedDay(day, ownId)
+        assertThat(vm.editor.value?.editing?.id).isEqualTo(ownId)
+        vm.openRequestedDay(day, null)
+        assertThat(vm.editor.value?.isNew).isTrue()
+        assertThat(vm.editor.value?.epochDay).isEqualTo(day)
     }
 
     @Test fun staleMicrophoneAndPhotoResults_cannotPopulateReplacementDraft() = runTest {

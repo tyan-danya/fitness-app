@@ -905,3 +905,46 @@
 #fitdiary-studio.hide-week .weekstrip {
   display: none;
 }
+
+#fitdiary-studio .program-view {
+  display: grid;
+  gap: 16px;
+}
+#fitdiary-studio .program-view :is(.page-heading, .sectiontitle) {
+  margin: 0;
+}
+#fitdiary-studio .program-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 12px;
+}
+#fitdiary-studio .library-line {
+  padding: 6px 0;
+}
+#fitdiary-studio .library-line + .library-line {
+  border-top: 1px solid var(--line);
+}
+#fitdiary-studio .library-line .rowlink {
+  border-bottom: 0;
+}
+#fitdiary-studio .program-play {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--green);
+}
+#fitdiary-studio .program-play.is-featured {
+  background: var(--green);
+  color: var(--paper);
+}
+#fitdiary-studio .program-play .ico {
+  width: 21px;
+  height: 21px;
+  fill: currentColor;
+  margin-left: 2px;
+}

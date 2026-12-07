@@ -69,6 +69,7 @@ data class MealEditorState(
     val audioPath: String? = null,
     val audioDurationMs: Long? = null,
     val recording: Boolean = false,
+    val soundLevels: List<Float> = emptyList(),
     val mediaBusy: Boolean = false,
     val saving: Boolean = false,
     val error: String? = null,
@@ -78,6 +79,7 @@ data class MealEditorState(
     val epochDay: Long? = null,
     val createdMedia: List<String> = emptyList(),
     val transcribing: Boolean = false,
+    val onlineTranscription: Boolean = false,
     val transcript: String? = null,
     val transcriptionMessage: String? = null,
 ) {
@@ -163,6 +165,8 @@ class NutritionViewModel(
     private val recorderFactory: () -> MealAudioRecorder = { PcmMealAudioRecorder() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val transcriber: MealAudioTranscriber? = null,
+    private val onlineTranscriber: MealAudioTranscriber? = null,
+    private val draftShelf: android.content.SharedPreferences? = null,
 ) : ViewModel() {
 
     val settings: StateFlow<SettingsStore.Settings> = settingsStore.settings
@@ -191,6 +195,65 @@ class NutritionViewModel(
     private var recordingJob: Job? = null
     private var transcriptionJob: Job? = null
     private var transcriptionGeneration = 0L
+    private val _draftChanges = MutableStateFlow(0)
+    val draftChanges = _draftChanges.asStateFlow()
+
+    private fun shelfKey(day: Long, editingId: Long?) =
+        "meal-${repo.currentAthleteId}-$day-${editingId ?: "new"}"
+
+    private fun readParked(day: Long, editingId: Long? = null): MealEditorState? {
+        val key = shelfKey(day, editingId)
+        return MealDraftCodec.decode(draftShelf?.getString(key, null) ?: savedState.get<String>(key))
+            ?.takeIf { it.ownerId == repo.currentAthleteId && it.epochDay == day && it.editing?.id == editingId }
+    }
+
+    fun hasParkedDraft(day: LocalDate) = readParked(day.toEpochDay()) != null
+
+    private fun shelve(key: String, draft: MealEditorState?) {
+        val value = draft?.let(MealDraftCodec::encode)
+        if (draftShelf != null) draftShelf.edit().putString(key, value).apply() else savedState[key] = value
+        _draftChanges.value++
+    }
+
+    /** Close the sheet while keeping its local media and description for the next visit. */
+    fun keepDraft() { viewModelScope.launch { parkEditor() } }
+
+    private suspend fun parkEditor() {
+        val draft = _editor.value ?: return
+        if (draft.saving || draft.mediaBusy) return
+        stopRecording()
+        cancelTranscription()
+        recordingJob?.join()
+        val current = _editor.value ?: return
+        if (!ownsDraft(draft.draftId, editorAthleteId) || current.draftId != draft.draftId) return
+        val day = current.epochDay ?: return
+        if (current.name.isBlank() && current.editing == null && current.photoPath == null &&
+            current.audioPath == null && listOf(current.servingText, current.caloriesText, current.proteinText,
+                current.fatText, current.carbsText).all { it.isBlank() }) {
+            closeEditor()
+            return
+        }
+        shelve(shelfKey(day, current.editing?.id), current)
+        invalidateEstimate()
+        _editor.value = null
+        persistDraft()
+        _events.send(NutritionEvent.Message("Черновик сохранён"))
+    }
+
+    suspend fun openRequestedDay(epochDay: Long, mealId: Long?) {
+        val day = runCatching { LocalDate.ofEpochDay(epochDay) }.getOrNull() ?: return
+        val owner = repo.currentAthleteId
+        parkEditor()
+        if (_editor.value != null || owner != repo.currentAthleteId) return
+        _selectedDay.value = day
+        savedState["mealDay"] = epochDay
+        if (mealId != null) {
+            val meal = repo.getMeal(mealId, owner)
+            if (owner != repo.currentAthleteId || _editor.value != null) return
+            if (meal?.epochDay == epochDay) openEditEditor(meal)
+            else _events.send(NutritionEvent.Message("Приём пищи больше не доступен для этого дня"))
+        } else openAddEditor()
+    }
 
     private fun persistDraft() { savedState["mealDraft"] = _editor.value?.let(MealDraftCodec::encode) }
     private fun ownsDraft(id: String, owner: Long) = _editor.value?.draftId == id &&
@@ -278,7 +341,7 @@ class NutritionViewModel(
         invalidateEstimate()
         editorAthleteId = repo.currentAthleteId
         val day = _selectedDay.value
-        _editor.value = MealEditorState(
+        _editor.value = readParked(day.toEpochDay()) ?: MealEditorState(
             mealType = type ?: MealType.forTimestamp(newMealTimestamp(day)),
             ownerId = editorAthleteId, epochDay = day.toEpochDay(),
         )
@@ -296,7 +359,7 @@ class NutritionViewModel(
         closeEditor()
         invalidateEstimate()
         editorAthleteId = meal.athleteId
-        _editor.value = MealEditorState(editing = meal, mealType = meal.mealType,
+        _editor.value = readParked(meal.epochDay, meal.id)?.copy(editing = meal) ?: MealEditorState(editing = meal, mealType = meal.mealType,
             photoPath = meal.photoPath, audioPath = meal.audioPath, audioDurationMs = meal.audioDurationMs,
             ownerId = meal.athleteId, epochDay = meal.epochDay, manualExpanded = !meal.needsEstimate).withValuesOf(meal)
     }
@@ -306,6 +369,9 @@ class NutritionViewModel(
         cancelTranscription()
         stopRecording()
         val discarded = _editor.value?.createdMedia.orEmpty()
+        _editor.value?.let { state ->
+            if (state.ownerId == repo.currentAthleteId) state.epochDay?.let { shelve(shelfKey(it, state.editing?.id), null) }
+        }
         val closingJob = recordingJob
         invalidateEstimate()
         _editor.value = null
@@ -370,9 +436,9 @@ class NutritionViewModel(
         _editor.update { it?.copy(transcribing = false) }
     }
 
-    fun transcribeAudio() {
+    fun transcribeAudio(online: Boolean = false) {
         val draft = _editor.value ?: return
-        val engine = transcriber ?: return
+        val engine = (if (online) onlineTranscriber else transcriber) ?: return
         val store = mediaStore ?: return
         val path = draft.audioPath ?: return
         val owner = editorAthleteId
@@ -380,7 +446,7 @@ class NutritionViewModel(
         invalidateEstimate()
         cancelTranscription()
         val generation = transcriptionGeneration
-        _editor.update { it?.copy(transcribing = true, transcript = null, transcriptionMessage = null) }
+        _editor.update { it?.copy(transcribing = true, onlineTranscription = online, transcript = null, transcriptionMessage = null) }
         transcriptionJob = viewModelScope.launch {
             val result = try { engine.transcribe(store.fileFor(path)) }
             catch (e: CancellationException) { throw e }
@@ -416,12 +482,16 @@ class NutritionViewModel(
         val path = store.relativePath(file)
         val activeRecorder = recorderFactory()
         recorder = activeRecorder
-        _editor.update { it?.copy(recording = true, audioPath = path, audioDurationMs = 0, error = null, createdMedia = it.createdMedia + path) }
+        _editor.update { it?.copy(recording = true, soundLevels = emptyList(), audioPath = path, audioDurationMs = 0, error = null, createdMedia = it.createdMedia + path) }
         persistDraft()
         recordingJob = viewModelScope.launch {
             var failure: String? = null
             try {
-                activeRecorder.record(file) { duration -> if (ownsDraft(draftId, owner)) _editor.update { it?.copy(audioDurationMs = duration) } }
+                activeRecorder.record(file) { duration ->
+                    if (ownsDraft(draftId, owner)) _editor.update {
+                        it?.copy(audioDurationMs = duration, soundLevels = (it.soundLevels + activeRecorder.level).takeLast(32))
+                    }
+                }
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { failure = e.message ?: "Не удалось записать звук" }
             finally {
@@ -549,7 +619,11 @@ class NutritionViewModel(
                     athleteId = athleteId,
                 )
             }
-            if (_editor.value?.draftId == state.draftId) { _editor.value = null; savedState["mealDraft"] = null }
+            if (_editor.value?.draftId == state.draftId) {
+                if (athleteId == repo.currentAthleteId) shelve(shelfKey(day.toEpochDay(), existing?.id), null)
+                _editor.value = null
+                savedState["mealDraft"] = null
+            }
             repo.discardDraftMedia(state.createdMedia.filter { it != state.photoPath && it != state.audioPath })
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {

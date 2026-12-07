@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.*
@@ -25,6 +23,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dtyan.fitdiary.BuildConfig
 import com.dtyan.fitdiary.data.update.AppUpdater
 import com.dtyan.fitdiary.data.update.UpdatePhase
+import com.dtyan.fitdiary.ui.common.SettingsPage
+import com.dtyan.fitdiary.data.sync.readableSyncMessage
 import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.FitButtonKind
 import com.dtyan.fitdiary.ui.common.FitCard
@@ -36,40 +36,36 @@ fun UpdateDialog(updater: AppUpdater, onDismiss: () -> Unit) {
     val state by updater.state.collectAsStateWithLifecycle()
     val activity = LocalContext.current.findActivity()
     LaunchedEffect(updater) { updater.onResume() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Обновления ФитДневника") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Установлена версия ${BuildConfig.VERSION_NAME}")
-                if (state.phase == UpdatePhase.DISABLED) {
-                    Text(state.message.orEmpty())
-                } else {
-                    Text("Проверяем при запуске и примерно раз в сутки. Новые APK скачиваются по Wi-Fi. Android всегда спрашивает подтверждение установки.", style = MaterialTheme.typography.bodySmall)
-                    state.release?.let { release ->
-                        Text("Доступна ${release.version} · ${String.format(Locale.forLanguageTag("ru"), "%.1f", release.sizeBytes / 1048576.0)} МБ", style = MaterialTheme.typography.titleMedium)
-                        if (release.notes.isNotBlank()) Text(release.notes, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (state.phase == UpdatePhase.DOWNLOADING) {
-                        LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.fillMaxWidth())
-                        Text("Скачано ${state.progress}%")
-                    } else if (state.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    state.message?.let { Text(it, color = if (state.phase == UpdatePhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
-                    if (state.canInstall) {
-                        FitButton(if (state.phase == UpdatePhase.NEEDS_PERMISSION) "Разрешить установку в Android" else "Установить обновление",
-                            { activity?.let(updater::install) }, Modifier.fillMaxWidth(), enabled = activity != null)
-                    } else if (state.release != null && !state.busy) {
-                        FitButton("Скачать сейчас · любая сеть", { updater.downloadNow(allowMetered = true) }, Modifier.fillMaxWidth())
-                    }
-                    if (state.phase == UpdatePhase.DOWNLOADING || state.phase == UpdatePhase.WAITING_FOR_WIFI) {
-                        FitButton("Отменить загрузку", updater::cancelDownload, Modifier.fillMaxWidth(), kind = FitButtonKind.Plain)
-                    }
-                    FitButton("Проверить обновления", updater::checkNow, Modifier.fillMaxWidth(), kind = FitButtonKind.Outlined, enabled = !state.busy)
-                }
+    SettingsPage("Обновления", onBack = onDismiss) {
+        FitCard {
+            Text("Установленная версия", style = MaterialTheme.typography.labelMedium)
+            Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.headlineMedium)
+        }
+        if (state.phase == UpdatePhase.DISABLED) {
+            Text(state.message.orEmpty())
+        } else {
+            Text("Проверяем при запуске и примерно раз в сутки. Новые APK скачиваются по Wi-Fi. Android всегда спрашивает подтверждение установки.", style = MaterialTheme.typography.bodySmall)
+            state.release?.let { release ->
+                Text("Доступна ${release.version} · ${String.format(Locale.forLanguageTag("ru"), "%.1f", release.sizeBytes / 1048576.0)} МБ", style = MaterialTheme.typography.titleMedium)
+                if (release.notes.isNotBlank()) Text(release.notes, style = MaterialTheme.typography.bodySmall)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
-    )
+            if (state.phase == UpdatePhase.DOWNLOADING) {
+                LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                Text("Скачано ${state.progress}%")
+            } else if (state.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            state.message?.let { Text(readableSyncMessage(it), color = if (state.phase == UpdatePhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (state.canInstall) {
+                FitButton(if (state.phase == UpdatePhase.NEEDS_PERMISSION) "Разрешить установку в Android" else "Установить обновление",
+                    { activity?.let(updater::install) }, Modifier.fillMaxWidth(), enabled = activity != null)
+            } else if (state.release != null && !state.busy) {
+                FitButton("Скачать сейчас · любая сеть", { updater.downloadNow(allowMetered = true) }, Modifier.fillMaxWidth())
+            }
+            if (state.phase == UpdatePhase.DOWNLOADING || state.phase == UpdatePhase.WAITING_FOR_WIFI) {
+                FitButton("Отменить загрузку", updater::cancelDownload, Modifier.fillMaxWidth(), kind = FitButtonKind.Plain)
+            }
+            FitButton("Проверить обновления", updater::checkNow, Modifier.fillMaxWidth(), kind = FitButtonKind.Outlined, enabled = !state.busy)
+        }
+    }
 }
 
 /** Карточка на главной, пока есть что скачать или установить. */

@@ -15,12 +15,15 @@ import kotlinx.coroutines.withContext
 
 interface MealAudioRecorder {
     suspend fun record(file: File, onProgress: (Long) -> Unit): Long
+    val level: Float get() = 0f
     fun stop()
 }
 
 /** One microphone owner, one local PCM file. No recognizer, service or network is started. */
 class PcmMealAudioRecorder : MealAudioRecorder {
     private val stopped = AtomicBoolean(false)
+    @Volatile override var level = 0f
+        private set
     override fun stop() { stopped.set(true) }
 
     @SuppressLint("MissingPermission") // The UI requests RECORD_AUDIO before starting this operation.
@@ -41,7 +44,6 @@ class PcmMealAudioRecorder : MealAudioRecorder {
                 try {
                     if (!stopped.get()) microphone.startRecording()
                     val buffer = ByteArray(4096)
-                    var reported = -1L
                     while (!stopped.get() && bytes < WavPcm.MAX_BYTES) {
                         currentCoroutineContext().ensureActive()
                         val size = minOf(buffer.size.toLong(), WavPcm.MAX_BYTES - bytes).toInt()
@@ -50,11 +52,8 @@ class PcmMealAudioRecorder : MealAudioRecorder {
                         if (read == 0) continue
                         output.write(buffer, 0, read)
                         bytes += read
-                        val seconds = bytes / WavPcm.BYTES_PER_SECOND
-                        if (seconds != reported) {
-                            reported = seconds
-                            withContext(Dispatchers.Main.immediate) { onProgress(WavPcm.durationMs(bytes)) }
-                        }
+                        level = WavPcm.displayLevel(buffer, read)
+                        withContext(Dispatchers.Main.immediate) { onProgress(WavPcm.durationMs(bytes)) }
                     }
                 } finally {
                     runCatching { microphone.stop() }
@@ -73,6 +72,20 @@ object WavPcm {
     const val BYTES_PER_SECOND = 32_000L
     const val MAX_BYTES = BYTES_PER_SECOND * 120
     fun durationMs(bytes: Long): Long = bytes * 1000 / BYTES_PER_SECOND
+
+    /** RMS of the actual signed little-endian PCM block, mapped from −55 dBFS to full scale. */
+    fun displayLevel(buffer: ByteArray, count: Int): Float {
+        val samples = count.coerceIn(0, buffer.size) / 2
+        if (samples == 0) return 0f
+        var energy = 0.0
+        for (i in 0 until samples) {
+            val sample = (buffer[2 * i + 1].toInt() shl 8) or (buffer[2 * i].toInt() and 255)
+            energy += sample.toDouble() * sample
+        }
+        if (energy == 0.0) return 0f
+        val db = 10.0 * kotlin.math.log10(energy / samples / (32768.0 * 32768.0))
+        return ((db + 55.0) / 55.0).coerceIn(0.0, 1.0).toFloat()
+    }
 
     fun writeHeader(output: RandomAccessFile, bytes: Long) {
         require(bytes in 0..MAX_BYTES && bytes % 2 == 0L)

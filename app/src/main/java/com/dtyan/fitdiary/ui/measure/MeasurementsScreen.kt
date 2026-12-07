@@ -25,6 +25,9 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,12 +64,11 @@ import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.FitButtonKind
 import com.dtyan.fitdiary.ui.common.FitCard
 import com.dtyan.fitdiary.ui.common.FitDimens
-import com.dtyan.fitdiary.ui.common.FitFab
+import com.dtyan.fitdiary.ui.common.DetailTopBar
 import com.dtyan.fitdiary.ui.common.FitSection
 import com.dtyan.fitdiary.ui.common.FitSectionScope
 import com.dtyan.fitdiary.ui.common.Format
 import com.dtyan.fitdiary.ui.common.IllustrationChart
-import com.dtyan.fitdiary.ui.common.SectionHeader
 import com.dtyan.fitdiary.ui.common.TabHeader
 import com.dtyan.fitdiary.ui.common.sectionColors
 import com.dtyan.fitdiary.ui.stats.LineChart
@@ -83,7 +85,7 @@ import kotlinx.coroutines.isActive
  * отслеживаемых зон с динамикой и графиком, запись новой сессии, выбор зон и напоминание.
  */
 @Composable
-fun MeasurementsScreen() = FitSectionScope(FitSection.BODY) {
+fun MeasurementsScreen(onBack: (() -> Unit)? = null, initialMeasurements: Boolean = false) = FitSectionScope(FitSection.BODY) {
     val context = LocalContext.current
     val container = context.appContainer
     val vm: MeasurementsViewModel = viewModel {
@@ -112,6 +114,7 @@ fun MeasurementsScreen() = FitSectionScope(FitSection.BODY) {
 
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var weightOpen by rememberSaveable { mutableStateOf(false) }
+    var metricsTab by rememberSaveable(activeOwner, initialMeasurements) { mutableStateOf(initialMeasurements) }
 
     // Разрешение на уведомления (Android 13+): просим при включении напоминания
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -124,10 +127,8 @@ fun MeasurementsScreen() = FitSectionScope(FitSection.BODY) {
     Scaffold(
         contentWindowInsets = WindowInsets(0.dp),
         topBar = {
-            TabHeader(title = "Тело", subtitle = "Вес и замеры")
-        },
-        floatingActionButton = {
-            FitFab("Записать замеры", Icons.Rounded.Add, onClick = vm::openEditor)
+            if (onBack == null) TabHeader(title = "Вес и замеры")
+            else DetailTopBar("Вес и замеры", onBack)
         },
     ) { innerPadding ->
         LazyColumn(
@@ -135,13 +136,22 @@ fun MeasurementsScreen() = FitSectionScope(FitSection.BODY) {
                 .padding(innerPadding)
                 .fillMaxSize(),
             contentPadding = PaddingValues(start = FitDimens.ScreenPadding, end = FitDimens.ScreenPadding, top = 4.dp,
-                bottom = FitDimens.FabClearance),
+                bottom = FitDimens.ScreenPadding),
             verticalArrangement = Arrangement.spacedBy(FitDimens.ItemGap),
         ) {
-            item(key = "weight_header") { SectionHeader(icon = Icons.Rounded.MonitorWeight, title = "Вес") }
-            item(key = "weight") { WeightCard(weight, onAdd = { weightOpen = true }, onPeriod = weightVm::selectPeriod) }
-
-            item(key = "header") { SectionHeader(icon = Icons.Rounded.Straighten, title = "Замеры") }
+            item(key = "tabs") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !metricsTab, onClick = { metricsTab = false }, label = { Text("Вес") })
+                    FilterChip(selected = metricsTab, onClick = { metricsTab = true }, label = { Text("Замеры") })
+                }
+            }
+            if (!metricsTab) {
+                item(key = "weight") { WeightCard(weight, onAdd = { weightOpen = true }, onPeriod = weightVm::selectPeriod) }
+                return@LazyColumn
+            }
+            item(key = "add_measures") {
+                FitButton("Записать замеры", vm::openEditor, Modifier.fillMaxWidth(), icon = Icons.Rounded.Add)
+            }
             item(key = "status") {
                 StatusCard(state = state, reminderEnabled = settings.measurementReminderEnabled,
                     reminderDays = settings.measurementReminderDays, reminderHour = settings.measurementReminderHour,
@@ -235,21 +245,41 @@ internal fun canDeleteMeasurement(
 
 /** Последнее взвешивание и календарный период с фактическими датами сравнения. */
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 internal fun WeightCard(state: WeightUiState, onAdd: () -> Unit, onPeriod: (WeightChartPeriod) -> Unit) {
     val colors = sectionColors()
-    FitCard(spacing = 12.dp) {
-        val current = state.current
-        if (current == null) {
-            Text("Взвешиваний пока нет", style = MaterialTheme.typography.titleMedium)
-            Text("Записывайте вес утром натощак — или укажите его при завершении тренировки.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            Text("${Format.weight(current.weightKg)} кг", style = MaterialTheme.typography.displaySmall, color = colors.accent)
-            Text("Последнее: " + Format.dateFull(Format.local(current.timestamp).toLocalDate()),
-                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var historyOpen by rememberSaveable { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(FitDimens.ItemGap)) {
+        FitCard(spacing = 8.dp) {
+            val current = state.current
+            if (current == null) {
+                Text("Взвешиваний пока нет", style = MaterialTheme.typography.titleMedium)
+                Text("Укажите вес вручную или при завершении тренировки.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text("Последний вес · " + Format.dateFull(Format.local(current.timestamp).toLocalDate()),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${Format.weight(current.weightKg)} кг", style = MaterialTheme.typography.displaySmall, color = colors.accent)
+            }
+            FitButton("Записать вес", onAdd, Modifier.fillMaxWidth(), icon = Icons.Rounded.Add)
         }
-        WeightChartContent(state.chart, colors.accent, onPeriod)
-        FitButton("Записать вес", onAdd, Modifier.fillMaxWidth(), kind = FitButtonKind.Tonal, icon = Icons.Rounded.MonitorWeight)
+        FitCard(spacing = 12.dp) {
+            Text("Динамика веса", style = MaterialTheme.typography.titleMedium)
+            WeightChartContent(state.chart, colors.accent, onPeriod)
+            if (state.chart.entries.isNotEmpty()) FitButton("Все взвешивания за период", { historyOpen = true },
+                Modifier.fillMaxWidth(), kind = FitButtonKind.Tonal, icon = Icons.Rounded.MonitorWeight)
+        }
+    }
+    if (historyOpen) ModalBottomSheet(onDismissRequest = { historyOpen = false }) {
+        Text("Взвешивания за период", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 20.dp))
+        LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(state.chart.entries.sortedByDescending { it.timestamp }, key = { it.id }) { entry ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${Format.dateShort(Format.local(entry.timestamp).toLocalDate())} · ${Format.time(entry.timestamp)}")
+                    Text("${Format.weight(entry.weightKg)} кг", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        }
     }
 }
 

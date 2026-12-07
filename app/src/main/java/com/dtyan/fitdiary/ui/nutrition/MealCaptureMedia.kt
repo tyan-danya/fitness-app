@@ -2,7 +2,26 @@ package com.dtyan.fitdiary.ui.nutrition
 
 import android.media.MediaPlayer
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,33 +56,91 @@ internal fun audioTime(milliseconds: Long): String {
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
-/** Audio stays local; playback never opens a recognizer or a second microphone. */
 @Composable
-internal fun MealCaptureMedia(state: MealEditorState, mediaStore: MealMediaStore?, actions: MealEditorActions) {
-    val enabled = !state.saving && !state.mediaBusy && !state.recording
+internal fun MealVoiceCapture(state: MealEditorState, mediaStore: MealMediaStore?, actions: MealEditorActions,
+                             offlineAvailable: Boolean, onlineAvailable: Boolean) {
+    val enabled = !state.saving && !state.mediaBusy
+    var askOnline by rememberSaveable(state.draftId) { mutableStateOf(false) }
+    if (askOnline) AlertDialog(
+        onDismissRequest = { askOnline = false },
+        title = { Text("Расшифровать онлайн?") },
+        text = { Text("Системная служба распознавания Android может передать эту аудиозапись своему поставщику для получения текста.") },
+        confirmButton = { TextButton(onClick = { askOnline = false; actions.onTranscribeOnline() }) { Text("Расшифровать") } },
+        dismissButton = { TextButton(onClick = { askOnline = false }) { Text("Отмена") } },
+    )
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.recording) {
-            Text("Запись ${audioTime(state.audioDurationMs ?: 0)} / 2:00", style = MaterialTheme.typography.titleMedium)
-            FitButton("Остановить запись", actions.onStopRecording, Modifier.fillMaxWidth())
+            Surface(color = Color(0xff193a30), contentColor = Color.White, shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if ((state.audioDurationMs ?: 0L) > 0) "Идёт запись" else "Открываем микрофон…",
+                            style = MaterialTheme.typography.titleMedium)
+                        Text(audioTime(state.audioDurationMs ?: 0L), style = MaterialTheme.typography.titleMedium)
+                    }
+                    Waveform(state.soundLevels)
+                    FitButton("Остановить запись", actions.onStopRecording, Modifier.fillMaxWidth())
+                }
+            }
         } else if (state.audioPath != null) {
             MealAudioPlayer(state.audioPath, state.audioDurationMs, mediaStore, enabled && !state.transcribing, actions.onRemoveAudio)
-            FitButton(if (state.transcribing) "Отменить расшифровку" else "Расшифровать офлайн",
-                if (state.transcribing) actions.onCancelTranscription else actions.onTranscribe,
-                Modifier.fillMaxWidth(), kind = FitButtonKind.Plain, enabled = enabled)
+            if (state.transcribing) {
+                Text(if (state.onlineTranscription) "Служба Android расшифровывает запись…" else "Расшифровываем на телефоне…",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                FitButton("Отменить расшифровку", actions.onCancelTranscription, Modifier.fillMaxWidth(), kind = FitButtonKind.Plain)
+            } else {
+                FitButtonRow(minWidthForRow = 360.dp,
+                    first = { modifier -> FitButton("Расшифровать офлайн", actions.onTranscribe, modifier,
+                        kind = FitButtonKind.Outlined, enabled = enabled && offlineAvailable) },
+                    second = { modifier -> FitButton("Расшифровать онлайн", { askOnline = true }, modifier,
+                        kind = FitButtonKind.Outlined, enabled = enabled && onlineAvailable) })
+                val unavailable = when {
+                    !offlineAvailable && !onlineAvailable -> "Этот телефон не предоставляет службу расшифровки готовых записей."
+                    !offlineAvailable -> "Локальное распознавание на этом телефоне недоступно."
+                    !onlineAvailable -> "Системная служба онлайн-распознавания недоступна."
+                    else -> null
+                }
+                unavailable?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            Text("Аудио можно сохранить без расшифровки.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            FitButton("Записать голос", actions.onRecord,
+                Modifier.fillMaxWidth().semantics { contentDescription = "Записать голосовое описание еды" },
+                icon = Icons.Rounded.Mic, enabled = enabled)
         }
-        if (state.recording || state.audioPath != null) {
-            Text(if (state.transcribing) "Распознаём на телефоне. Можно сохранить приём, не дожидаясь текста."
-                else "Голос сохранится как аудио. Расшифровка — по кнопке, если телефон поддерживает её. Расчёт не запускается.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        state.transcriptionMessage?.let {
+            Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
         }
-        state.transcriptionMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant) }
         state.transcript?.let { text ->
             Text("Распознанный текст", style = MaterialTheme.typography.labelLarge)
-            Text(text, style = MaterialTheme.typography.bodyMedium, maxLines = 5, overflow = TextOverflow.Ellipsis)
+            Text(text, style = MaterialTheme.typography.bodyMedium)
             FitButton("Добавить к описанию", actions.onAppendTranscript, Modifier.fillMaxWidth(),
                 kind = FitButtonKind.Outlined, enabled = enabled)
         }
+    }
+}
+
+@Composable
+private fun Waveform(levels: List<Float>) {
+    Canvas(Modifier.fillMaxWidth().height(46.dp).semantics { contentDescription = "Уровень звука микрофона" }) {
+        val count = 32
+        val step = size.width / count
+        val mid = size.height / 2
+        for (index in 0 until count) {
+            val x = (index + 0.5f) * step
+            val value = levels.getOrNull(index - (count - levels.size)) ?: 0f
+            val height = maxOf(1.dp.toPx(), value * (mid - 2.dp.toPx()))
+            drawLine(Color(0xffc8f38c), Offset(x, mid - height), Offset(x, mid + height),
+                strokeWidth = minOf(4.dp.toPx(), step * 0.5f), cap = StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+internal fun MealPhotoCapture(state: MealEditorState, mediaStore: MealMediaStore?, actions: MealEditorActions) {
+    val enabled = !state.saving && !state.mediaBusy && !state.recording
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.photoPath != null) {
             MealPhotoPreview(state.photoPath, mediaStore)
             FitButton("Убрать фото", actions.onRemovePhoto, Modifier.fillMaxWidth(),
@@ -75,7 +152,10 @@ internal fun MealCaptureMedia(state: MealEditorState, mediaStore: MealMediaStore
                 second = { modifier -> FitButton("Из галереи", actions.onPhotoGallery, modifier,
                     kind = FitButtonKind.Plain, enabled = enabled) })
         }
-        if (state.mediaBusy) Text("Добавляем вложение…", style = MaterialTheme.typography.bodySmall)
+        if (state.mediaBusy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Добавляем вложение…", style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

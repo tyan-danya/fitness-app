@@ -79,8 +79,8 @@ class MealQuickCaptureUiTest {
         }
         compose.waitForIdle()
         capture("meal-home-before-add-320dp-font130")
-        waitFor("Добавить", description = true)
-        compose.onNodeWithContentDescription("Добавить").assertIsDisplayed().performClick()
+        waitFor("Записать приём пищи")
+        compose.onNodeWithText("Записать приём пищи").performScrollTo().assertIsDisplayed().performClick()
         waitFor("Что съели?")
         compose.onNodeWithTag("meal-description").performTextReplacement("Суп, хлеб и чай")
         compose.onNodeWithContentDescription("Записать голосовое описание еды").assertExists()

@@ -270,20 +270,25 @@
       : S.activeProgram || "Свободная тренировка";
   }
 
+  function programPlay(name, hero = false) {
+    const label = S.hasWorkout ? "Продолжить текущую тренировку" : "Начать по программе: " + name;
+    return `<button type="button" class="program-play ${hero ? "is-featured" : ""}" aria-label="${E(label)}" data-action="start" data-value="${E(name)}">${U.icon("play")}</button>`;
+  }
+
   V.programs = () => {
     ready();
     const scheduled = S.scheduleWeek["Пн"],
       next = S.hasWorkout ? sessionTitle() : scheduled || S.programs[0];
     const chosen = S.hasWorkout ? order() : initialIds(next);
     return (
-      title("Зал", "Программы") +
+      '<div class="program-view">' + title("Зал", "Программы") +
       panel(
-        `<div class="eyebrow">${S.hasWorkout ? "Сейчас в зале" : scheduled ? "По расписанию · сегодня" : "Быстрый старт"}</div><h2 style="margin:0">${E(next)}</h2><p class="minor">${E(
+        `<div class="eyebrow">${S.hasWorkout ? "Сейчас в зале" : scheduled ? "По расписанию · сегодня" : "Быстрый старт"}</div><div class="program-line"><div class="stack"><h2>${E(next)}</h2><p class="minor">${E(
           chosen
             .slice(0, 2)
             .map((id) => ex(id)[0])
             .join(" · "),
-        )}</p>${b(S.hasWorkout ? "Продолжить тренировку" : "Начать тренировку", "start", next, "primary", "play")}`,
+        )}</p></div>${programPlay(next, true)}</div>`,
       ) +
       U.syncNotice() +
       cap("Мои программы") +
@@ -291,12 +296,12 @@
         S.programs
           .map(
             (name) =>
-              `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px">${item(name, "Упражнений: " + initialIds(name).length + " · " + (DAYS.find((day) => S.scheduleWeek[day] === name) || "Без расписания"), "w-program", name)}${b("Начать", "start", name, "secondary", "play")}</div>`,
+              `<div class="program-line library-line">${item(name, "Упражнений: " + initialIds(name).length + " · " + (DAYS.find((day) => S.scheduleWeek[day] === name) || "Без расписания"), "w-program", name)}${programPlay(name)}</div>`,
           )
           .join(""),
       ) +
       b("Создать программу", "w-edit-new", "", "secondary", "plus") +
-      `<div class="list">${U.link("Расписание", "schedule", "calendar-days", "Перенести день или сменить программу")}${item("Импорт из файла", "Готовый локальный шаблон JSON", "w-import", "", "file-up")}</div>`
+      `<div class="list">${U.link("Расписание", "schedule", "calendar-days", "Перенести день или сменить программу")}${item("Импорт из файла", "Готовый локальный шаблон JSON", "w-import", "", "file-up")}</div></div>`
     );
   };
   A["w-program"] = (v) => {
@@ -308,8 +313,8 @@
     const name = selectedProgram(),
       ids = initialIds(name);
     return (
-      title("Моя программа", name, "Упражнений: " + ids.length) +
-      b("Начать тренировку", "start", name, "primary", "play") +
+      '<div class="program-view">' +
+      '<div class="program-line">' + title("Моя программа", name, "Упражнений: " + ids.length) + programPlay(name, true) + '</div>' +
       panel(
         ids
           .map((id, i) =>
@@ -326,7 +331,7 @@
       b("Тренироваться вместе", "w-people", name, "secondary", "users") +
       b("Изменить программу", "w-edit", name, "ghost", "pencil") +
       U.link("Расписание", "schedule", "calendar-days") +
-      b("Экспорт в файл", "w-export", name, "ghost", "download")
+      b("Экспорт в файл", "w-export", name, "ghost", "download") + "</div>"
     );
   };
   const importName = "Спина и руки",

@@ -106,15 +106,16 @@ class ActivityUiSmokeTest {
                 .importPlan(PlanBundleExchange.parse(examplePlan().toString()), 1)
         }
         render { TemplatesScreen(onBack = {}, onOpenWorkout = {}) }
-        waitForText("Пример недели")
+        waitForText("Пример силовой")
+        compose.onNodeWithTag("program-library").performScrollToNode(hasText("Вся неделя и рекомендации"))
         compose.onNodeWithText("Вся неделя и рекомендации").performScrollTo().performClick()
         waitForText("Свернуть план")
         listOf("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье").forEach { day ->
             compose.onNodeWithText(day, substring = false).performScrollTo().assertIsDisplayed()
         }
         capture("activity-schedule-week-320dp-font130")
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Пример силовой"))
-        compose.onNodeWithText("Начать по программе").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithTag("program-library").performScrollToNode(hasContentDescription("Начать по программе: Пример силовой"))
+        compose.onNodeWithContentDescription("Начать по программе: Пример силовой").assertIsDisplayed().assertIsEnabled()
         capture("activity-schedule-program-320dp-font130")
     }
 

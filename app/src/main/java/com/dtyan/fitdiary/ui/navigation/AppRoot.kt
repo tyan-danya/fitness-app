@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material3.Icon
@@ -61,6 +64,8 @@ import com.dtyan.fitdiary.ui.sync.DiarySyncDialog
 /** Маршруты приложения. */
 object Routes {
     const val HOME = "home"
+    const val PROGRAMS = "programs"
+    const val JOURNAL = "journal"
     const val NUTRITION = "nutrition"
     const val MEASUREMENTS = "measurements"
     const val STATS = "stats"
@@ -84,12 +89,11 @@ object Routes {
 
 private data class TabItem(val route: String, val title: String, val shortTitle: String, val icon: ImageVector)
 
-/** Вкладка «Тело» объединяет вес и замеры; маршрут прежний, чтобы уведомления открывали её как раньше. */
 private val TABS = listOf(
-    TabItem(Routes.HOME, "Тренировка", "Зал", Icons.Rounded.FitnessCenter),
+    TabItem(Routes.HOME, "Сегодня", "Сегодня", Icons.Rounded.WbSunny),
+    TabItem(Routes.PROGRAMS, "Программы", "Программы", Icons.Rounded.Layers),
     TabItem(Routes.NUTRITION, "Питание", "Питание", Icons.Rounded.Restaurant),
-    TabItem(Routes.MEASUREMENTS, "Тело", "Тело", Icons.Rounded.MonitorWeight),
-    TabItem(Routes.STATS, "Статистика", "Итоги", Icons.Rounded.Insights),
+    TabItem(Routes.JOURNAL, "Дневник", "Дневник", Icons.AutoMirrored.Rounded.MenuBook),
 )
 
 /**
@@ -130,7 +134,8 @@ private fun ProfileNavigation(requestedTab: String?, requestNonce: Int) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showBottomBar = currentRoute in TABS.map { it.route }
+    var editingProgram by remember { mutableStateOf(false) }
+    val showBottomBar = TABS.any { it.route == currentRoute } && !(currentRoute == Routes.PROGRAMS && editingProgram)
     val compactLabels = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale > 1.15f
 
     /** Переход на вкладку так же, как нажатие на неё внизу: со своим стеком и без дублей. */
@@ -143,8 +148,13 @@ private fun ProfileNavigation(requestedTab: String?, requestNonce: Int) {
     }
 
     LaunchedEffect(requestedTab, requestNonce) {
-        val route = requestedTab?.takeIf { r -> TABS.any { it.route == r } } ?: return@LaunchedEffect
-        openTab(route)
+        when {
+            requestedTab == Routes.MEASUREMENTS -> {
+                navController.navigate(Routes.MEASUREMENTS) { launchSingleTop = true }
+                navController.currentBackStackEntry?.savedStateHandle?.set("measurementReminder", requestNonce)
+            }
+            TABS.any { it.route == requestedTab } -> openTab(requireNotNull(requestedTab))
+        }
     }
 
     Scaffold(
@@ -153,19 +163,14 @@ private fun ProfileNavigation(requestedTab: String?, requestNonce: Int) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     val accents = fitAccents
                     TABS.forEach { tab ->
-                        // У каждой вкладки — свой фирменный акцент раздела.
-                        val (accent, container) = when (tab.route) {
-                            Routes.HOME -> accents.workout to accents.workoutContainer
-                            Routes.NUTRITION -> accents.nutrition to accents.nutritionContainer
-                            Routes.MEASUREMENTS -> accents.measure to accents.measureContainer
-                            else -> accents.stats to accents.statsContainer
-                        }
+                        val accent = accents.workout
+                        val container = accents.workoutContainer
                         NavigationBarItem(
                             selected = currentRoute == tab.route,
                             onClick = { openTab(tab.route) },
                             modifier = Modifier.testTag("tab-${tab.route}"),
                             icon = { Icon(tab.icon, contentDescription = null) },
-                            label = { Text(if (compactLabels) tab.shortTitle else tab.title, maxLines = 1) },
+                            label = { Text(if (compactLabels) tab.shortTitle else tab.title, maxLines = 1, softWrap = false, style = if (compactLabels) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = accent,
                                 selectedTextColor = accent,
@@ -188,26 +193,69 @@ private fun ProfileNavigation(requestedTab: String?, requestNonce: Int) {
                 HomeScreen(
                     onOpenWorkout = { id -> navController.navigate(Routes.activeWorkout(id)) },
                     onOpenWorkoutDetails = { id -> navController.navigate(Routes.workoutDetails(id)) },
-                    onOpenTemplates = { navController.navigate(Routes.templates()) },
+                    onOpenTemplates = { openTab(Routes.PROGRAMS) },
                     onOpenActivity = { navController.navigate(Routes.ACTIVITY) },
-                    onOpenStats = { openTab(Routes.STATS) },
-                    onOpenBody = { openTab(Routes.MEASUREMENTS) },
+                    onOpenStats = { openTab(Routes.JOURNAL) },
+                    onOpenBody = { navController.navigate(Routes.MEASUREMENTS) },
+                    onVoiceMeal = {
+                        openTab(Routes.NUTRITION)
+                        navController.currentBackStackEntry?.savedStateHandle?.set("voiceRequest", true)
+                    },
                 )
             }
-            composable(Routes.ACTIVITY) {
+            composable(Routes.ACTIVITY) { entry ->
                 ActivityScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenPrograms = { navController.navigate(Routes.templates()) },
+                    onOpenPrograms = { openTab(Routes.PROGRAMS) },
+                    initialEpochDay = entry.savedStateHandle.get<Long>("day"),
                 )
             }
-            composable(Routes.NUTRITION) {
-                NutritionScreen()
+            composable(Routes.PROGRAMS) {
+                TemplatesScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenWorkout = { id -> navController.navigate(Routes.activeWorkout(id)) },
+                    isTab = true,
+                    onEditorMode = { editingProgram = it },
+                )
             }
-            composable(Routes.MEASUREMENTS) {
-                MeasurementsScreen()
+            composable(Routes.NUTRITION) { entry ->
+                val handle = entry.savedStateHandle
+                val voice by handle.getStateFlow("voiceRequest", false).collectAsStateWithLifecycle()
+                val day by handle.getStateFlow<Long?>("day", null).collectAsStateWithLifecycle()
+                val meal by handle.getStateFlow<Long?>("meal", null).collectAsStateWithLifecycle()
+                NutritionScreen(voiceRequest = voice, onVoiceRequestHandled = { handle["voiceRequest"] = false },
+                    requestedDay = day, requestedMealId = meal, onDayRequestHandled = {
+                        handle.set<Long?>("meal", null)
+                        handle.set<Long?>("day", null)
+                    })
+            }
+            composable(Routes.JOURNAL) {
+                com.dtyan.fitdiary.ui.stats.JournalScreen(
+                    onOpenWorkout = { navController.navigate(Routes.workoutDetails(it)) },
+                    onOpenActivity = { day ->
+                        navController.navigate(Routes.ACTIVITY)
+                        navController.currentBackStackEntry?.savedStateHandle?.set("day", day)
+                    },
+                    onOpenMeal = { day, meal ->
+                        openTab(Routes.NUTRITION)
+                        navController.currentBackStackEntry?.savedStateHandle?.apply {
+                            set("meal", meal)
+                            set("day", day)
+                        }
+                    },
+                    onOpenBody = { navController.navigate(Routes.MEASUREMENTS) },
+                    onOpenStats = { navController.navigate(Routes.STATS) },
+                )
+            }
+            composable(Routes.MEASUREMENTS) { entry ->
+                val reminder by entry.savedStateHandle.getStateFlow<Int?>("measurementReminder", null).collectAsStateWithLifecycle()
+                key(reminder) {
+                    MeasurementsScreen(onBack = { navController.popBackStack() }, initialMeasurements = reminder != null)
+                }
             }
             composable(Routes.STATS) {
                 StatsScreen(
+                    onBack = { navController.popBackStack() },
                     onOpenDay = { day -> navController.navigate(Routes.dayDetails(day)) },
                     onOpenWorkout = { id -> navController.navigate(Routes.workoutDetails(id)) },
                 )
@@ -217,7 +265,10 @@ private fun ProfileNavigation(requestedTab: String?, requestNonce: Int) {
                 arguments = listOf(navArgument("workoutId") { type = NavType.LongType }),
             ) { entry ->
                 val workoutId = entry.arguments?.getLong("workoutId") ?: return@composable
+                val preferred by entry.savedStateHandle.getStateFlow<Long?>("pickedWorkout", null).collectAsStateWithLifecycle()
                 ActiveWorkoutScreen(
+                    preferredParticipantId = preferred,
+                    onParticipantChanged = { entry.savedStateHandle["pickedWorkout"] = it },
                     workoutId = workoutId,
                     onAddExercise = { selectedWorkoutId -> navController.navigate(Routes.exercisePicker(selectedWorkoutId)) },
                     onOpenExercise = { selectedWorkoutId, exerciseId ->
@@ -280,6 +331,10 @@ private fun ProfileNavigation(requestedTab: String?, requestNonce: Int) {
                 val workoutId = entry.arguments?.getLong("workoutId") ?: return@composable
                 val exerciseId = entry.arguments?.getLong("exerciseId") ?: return@composable
                 ExerciseLogScreen(
+                    onParticipantChanged = { id ->
+                        navController.previousBackStackEntry?.takeIf { it.destination.route == Routes.ACTIVE_WORKOUT }
+                            ?.savedStateHandle?.set("pickedWorkout", id)
+                    },
                     workoutId = workoutId,
                     exerciseId = exerciseId,
                     onBack = { navController.popBackStack() },

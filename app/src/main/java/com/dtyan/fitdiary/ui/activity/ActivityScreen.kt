@@ -74,11 +74,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 @Composable
-fun ActivityScreen(onBack: () -> Unit, onOpenPrograms: (() -> Unit)? = null) = FitSectionScope(FitSection.WORKOUT) {
+fun ActivityScreen(onBack: () -> Unit, onOpenPrograms: (() -> Unit)? = null, initialEpochDay: Long? = null) = FitSectionScope(FitSection.WORKOUT) {
     val container = LocalContext.current.appContainer
     val owner = remember { container.profiles.activeId.value }
     val vm: ActivityViewModel = viewModel(key = "daily_activity_$owner") {
         ActivityViewModel(container.activityRepository, owner, container.settings, createSavedStateHandle())
+    }
+    var initialDayApplied by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(initialEpochDay) {
+        if (!initialDayApplied && initialEpochDay != null) {
+            vm.selectDay(initialEpochDay)
+            initialDayApplied = true
+        }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(vm, lifecycleOwner) {
@@ -235,6 +242,29 @@ fun ActivityScreen(onBack: () -> Unit, onOpenPrograms: (() -> Unit)? = null) = F
                             Modifier.align(Alignment.CenterHorizontally), kind = FitButtonKind.Plain, compact = true)
                     }
                 }
+                item("quick") {
+                    val walking = state.definitions.firstOrNull { !it.isArchived && it.key == "walking" }
+                    val plank = state.definitions.firstOrNull { !it.isArchived && it.key == "plank" }
+                    val tiles = buildList<@Composable (Modifier) -> Unit> {
+                        if (activePushUps.isNotEmpty()) add { m ->
+                            ActionTile("Отжимания", Icons.Rounded.FitnessCenter, { choosePushUps = true }, m,
+                                subtitle = "Выбрать постановку рук", enabled = !busy)
+                        }
+                        if (walking != null) add { m ->
+                            ActionTile("Записать ходьбу", Icons.AutoMirrored.Rounded.DirectionsWalk, { vm.newEntry(walking.id) }, m,
+                                subtitle = "Км, шаги, время", enabled = !busy)
+                        }
+                        if (plank != null) add { m ->
+                            ActionTile("Планка · секундомер", Icons.Rounded.Timer, { vm.openTimer(plank.id) }, m,
+                                subtitle = "Время удержания", enabled = !busy)
+                        }
+                        if (otherSets.isNotEmpty()) add { m ->
+                            ActionTile("Другие упражнения", Icons.Rounded.FitnessCenter, { chooseSet = true }, m,
+                                subtitle = otherSets.joinToString(", ") { it.name }, enabled = !busy)
+                        }
+                    }
+                    TileGrid(tiles)
+                }
                 item("summary") {
                     val lines = activityDayBreakdown(state.definitions, state.dayEntries)
                     FitCard(Modifier.testTag("activity-day-summary")) {
@@ -273,25 +303,6 @@ fun ActivityScreen(onBack: () -> Unit, onOpenPrograms: (() -> Unit)? = null) = F
                         variants = pushUpVariantLines(state.definitions, state.dayEntries), weekTotals = pushUpTotals,
                         weekTarget = state.dailyPushUpTarget, selectedDay = state.epochDay, todayEpochDay = state.todayEpochDay,
                         onOpenVariant = { vm.openHistory(it) }, onOpenHistory = { showPushUpHistory = true })
-                }
-                item("quick") {
-                    val walking = state.definitions.firstOrNull { !it.isArchived && it.key == "walking" }
-                    val plank = state.definitions.firstOrNull { !it.isArchived && it.key == "plank" }
-                    val tiles = buildList<@Composable (Modifier) -> Unit> {
-                        if (walking != null) add { m ->
-                            ActionTile("Записать ходьбу", Icons.AutoMirrored.Rounded.DirectionsWalk, { vm.newEntry(walking.id) }, m,
-                                subtitle = "Км, шаги, время", enabled = !busy)
-                        }
-                        if (plank != null) add { m ->
-                            ActionTile("Планка · секундомер", Icons.Rounded.Timer, { vm.openTimer(plank.id) }, m,
-                                subtitle = "Время удержания", enabled = !busy)
-                        }
-                        if (otherSets.isNotEmpty()) add { m ->
-                            ActionTile("Другие упражнения", Icons.Rounded.FitnessCenter, { chooseSet = true }, m,
-                                subtitle = otherSets.joinToString(", ") { it.name }, enabled = !busy)
-                        }
-                    }
-                    TileGrid(tiles)
                 }
                 onOpenPrograms?.let { open ->
                     item("programs") {

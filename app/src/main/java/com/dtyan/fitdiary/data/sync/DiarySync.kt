@@ -20,10 +20,12 @@ import com.dtyan.fitdiary.export.BackupManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -51,6 +53,11 @@ class DiarySync(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+    private val reportMutex = Mutex()
+    private val connection = SyncConnection(context)
+    val network = connection.link
+    private var foregroundCheck: Job? = null
+    private var lastAttempt = 0L
     private val work by lazy { WorkManager.getInstance(context) }
     private val directory get() = File(context.noBackupFilesDir, "private-sync").apply { mkdirs() }
     private var observing = false
@@ -65,9 +72,14 @@ class DiarySync(
     @Synchronized fun start() {
         if (observing) return
         observing = true
+        connection.observe { before, after ->
+            val onlyFree = store.status.value.wifiOnly
+            if (!after.allows(onlyFree)) cancelForegroundCheck()
+            else if (!before.allows(onlyFree)) checkPlans(force = true)
+        }
         scope.launch {
             database.invalidationTracker.addObserver(observer)
-            settings.settings.collect { scheduleSoon() }
+            settings.settings.drop(1).collect { scheduleSoon() }
         }
         schedulePeriodic()
         scheduleSoon()
@@ -85,10 +97,11 @@ class DiarySync(
             runCatching { api.request("POST", "/auth/logout", token) }
             throw error
         }
-        schedulePeriodic(); scheduleSoon(immediate = true)
+        schedulePeriodic(); scheduleSoon(immediate = true); checkPlans(force = true)
     }
     suspend fun logout() {
         val session = store.session()
+        cancelForegroundCheck()
         store.clearSession()
         work.cancelAllWorkByTag(TAG)
         if (session != null) withContext(Dispatchers.IO) {
@@ -109,30 +122,94 @@ class DiarySync(
     }
     fun enable(value: Boolean) {
         store.setEnabled(value)
-        if (value) { schedulePeriodic(); scheduleSoon(immediate = true) }
-        else work.cancelAllWorkByTag(TAG)
+        if (value) { schedulePeriodic(); scheduleSoon(immediate = true); checkPlans(force = true) }
+        else { cancelForegroundCheck(); work.cancelAllWorkByTag(TAG) }
     }
     fun wifiOnly(value: Boolean) {
         store.setWifiOnly(value)
+        cancelForegroundCheck()
         work.cancelAllWorkByTag(TAG)
-        schedulePeriodic(); scheduleSoon()
+        schedulePeriodic(); scheduleSoon(); checkPlans(force = true)
     }
-    fun scheduleSoon(immediate: Boolean = false) {
+
+    /** Foreground inbox reads are lightweight: no archive upload and no wait for the backup queue. */
+    @Synchronized fun checkPlans(force: Boolean = false) {
+        val status = store.status.value
+        if (!status.signedIn || !status.enabled || !network.value.allows(status.wifiOnly)) return
+        if (foregroundCheck?.isActive == true || status.planRead == PlanRead.CHECKING) return
+        val now = System.currentTimeMillis()
+        if (!force && (recent(status.lastPlansAt, now) || recent(lastAttempt, now))) return
         val session = store.session() ?: return
+        lastAttempt = now
+        store.setPlanRead(session, PlanRead.QUEUED)
+        foregroundCheck = scope.launch {
+            try {
+                readReports(session, force, status.reportsVersion)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* readReports records the reason for the inbox. */ }
+        }
+    }
+
+    @Synchronized private fun cancelForegroundCheck() {
+        foregroundCheck?.cancel()
+        foregroundCheck = null
+        lastAttempt = 0
+        if (store.status.value.planRead == PlanRead.QUEUED)
+            store.session()?.let { store.setPlanRead(it, PlanRead.IDLE) }
+    }
+
+    private fun recent(stamp: Long, now: Long = System.currentTimeMillis()): Boolean =
+        stamp > 0 && now - stamp in 0L until PLAN_FRESH_MS
+
+    private suspend fun readReports(session: SyncSession, force: Boolean = false, requestedVersion: Long? = null) {
+        reportMutex.withLock {
+            if (!current(session)) return
+            val status = store.status.value
+            val refreshedWhileQueued = requestedVersion != null && requestedVersion != status.reportsVersion
+            if ((!force || refreshedWhileQueued) && recent(status.lastPlansAt) && status.planError == null) {
+                store.setPlanRead(session, PlanRead.IDLE)
+                return
+            }
+            store.setPlanRead(session, PlanRead.CHECKING)
+            try {
+                val reports = ReportHistory.fetch(session.deviceId, store.planReports(session)) { path ->
+                    currentCoroutineContext().ensureActive()
+                    require(current(session)) { "Подключение изменилось" }
+                    api.request("GET", path, session.token)
+                }
+                currentCoroutineContext().ensureActive()
+                if (current(session)) store.cacheReportHistory(session, reports)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                if (current(session)) {
+                    if (error is SyncApiException && error.statusCode == 401) store.expireSession(session)
+                    else store.planError(session, syncFailureMessage(error))
+                }
+                throw error
+            } finally {
+                store.setPlanRead(session, PlanRead.IDLE)
+            }
+        }
+    }
+
+    fun scheduleSoon(immediate: Boolean = false) {
         if (!store.status.value.enabled) return
+        val session = store.session() ?: return
         val request = OneTimeWorkRequestBuilder<DiarySyncWorker>()
             .setInputData(workDataOf("accountId" to session.accountId, "generation" to session.generation))
             .setConstraints(constraints()).addTag(TAG)
             .setInitialDelay(if (immediate) 0 else 20, TimeUnit.SECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-        work.enqueueUniqueWork("$TAG-soon", ExistingWorkPolicy.KEEP, request)
+        store.uploadQueued(session)
+        val policy = if (immediate && !store.status.value.busy) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+        work.enqueueUniqueWork("$TAG-soon", policy, request)
     }
     private fun constraints() = Constraints.Builder().setRequiredNetworkType(
         if (store.status.value.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED,
     ).build()
     private fun schedulePeriodic() {
-        val session = store.session() ?: return
         if (!store.status.value.enabled) return
+        val session = store.session() ?: return
         val request = PeriodicWorkRequestBuilder<DiarySyncWorker>(15, TimeUnit.MINUTES)
             .setInputData(workDataOf("accountId" to session.accountId, "generation" to session.generation))
             .setConstraints(constraints()).addTag(TAG).build()
@@ -152,8 +229,20 @@ class DiarySync(
         mutex.withLock {
             val session = store.session() ?: return@withLock
             if (session.accountId != accountId || session.generation != generation || !current(session)) return@withLock
-            store.setBusy(true)
+            store.setBusy(session, true)
             try {
+                // A large or rejected snapshot must not prevent delivery of an already published plan.
+                // Conversely, a bad report must not prevent a healthy diary upload.
+                val reportFailure = try {
+                    readReports(session)
+                    null
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) {
+                    if (!current(session)) throw error
+                    error
+                }
+                currentCoroutineContext().ensureActive()
+                if (!current(session)) return@withLock
                 // Persist upload bytes + request identity. A lost response can be retried without duplicating versions.
                 val pending = File(directory, "pending.json")
                 val archive = File(directory, "pending.zip")
@@ -223,28 +312,22 @@ class DiarySync(
                 }
                 if (current(session)) {
                     currentCoroutineContext().ensureActive()
-                    val reports = ReportHistory.fetch(session.deviceId, store.planReports(session)) { path ->
-                        currentCoroutineContext().ensureActive()
-                        require(current(session)) { "Подключение изменилось" }
-                        api.request("GET", path, session.token).also {
-                            currentCoroutineContext().ensureActive()
-                            require(current(session)) { "Подключение изменилось" }
-                        }
-                    }
-                    currentCoroutineContext().ensureActive()
-                    store.cacheReportHistory(session, reports)
+                    reportFailure?.let { throw it }
                     store.message(session, null)
                 }
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (error: Exception) {
-                if (error is SyncApiException && error.statusCode == 401 && store.isCurrent(session)) {
-                    store.clearSession("Сессия закончилась. Войдите снова; записи на телефоне сохранены.")
-                } else store.message(session, error.message ?: "Не удалось синхронизировать. Записи сохранены на телефоне.")
+                if (error is SyncApiException && error.statusCode == 401) {
+                    store.expireSession(session)
+                } else store.message(session, syncFailureMessage(error))
                 throw error
-            } finally { store.setBusy(false) }
+            } finally { store.setBusy(session, false) }
         }
     }
-    companion object { const val TAG = "private-diary-sync" }
+    companion object {
+        const val TAG = "private-diary-sync"
+        private const val PLAN_FRESH_MS = 60_000L
+    }
 }
 
 class DiarySyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {

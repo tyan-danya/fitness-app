@@ -1,8 +1,6 @@
 package com.dtyan.fitdiary.ui.sync
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -13,6 +11,7 @@ import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.data.repo.PlanBundleRepository
 import com.dtyan.fitdiary.data.sync.*
 import com.dtyan.fitdiary.ui.common.FitButton
+import com.dtyan.fitdiary.ui.common.SettingsPage
 import com.dtyan.fitdiary.ui.common.FitButtonKind
 import com.dtyan.fitdiary.ui.templates.PlanContents
 import kotlinx.coroutines.CancellationException
@@ -63,85 +62,70 @@ fun AccountPlansDialog(sync: DiarySync, onOpenSync: () -> Unit, onDismiss: () ->
     }
     val scope = rememberCoroutineScope()
     var applyingId by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = { if (applyingId == null) onDismiss() },
-        title = { Text("Планы из аккаунта") },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!status.signedIn) {
-                    Text("Войдите, чтобы получить программы для своего профиля.")
-                    FitButton("Подключить аккаунт", onOpenSync, modifier = Modifier.fillMaxWidth())
+    LaunchedEffect(sync, status.signedIn) { sync.checkPlans() }
+    SettingsPage("Планы из аккаунта", onBack = { if (applyingId == null) onDismiss() }) {
+        if (!status.signedIn) {
+            Text("Войдите, чтобы получить программы для своего профиля.")
+            FitButton("Подключить аккаунт", onOpenSync, modifier = Modifier.fillMaxWidth())
+        }
+        else {
+            Text("Учётная запись: ${status.username}")
+            PlanCheckStatus(sync, status, onOpenSync)
+            Text("Полученные программы", style = MaterialTheme.typography.titleMedium)
+            Text("Добавьте программу в выбранный профиль. Существующие цели с теми же ключами обновятся.", style = MaterialTheme.typography.bodySmall)
+            if (deliveries.cards.isEmpty()) Text("Пока нет полученных программ. Новые планы появятся после автоматической проверки.")
+            if (deliveries.truncated) Text("Показаны последние сохранённые предложения (до 100, не более 8 МиБ). Для более старого плана попросите повторную доставку.", style = MaterialTheme.typography.bodySmall)
+            deliveries.cards.forEach { item ->
+                val report = item.report
+                val id = report["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val delivery = item.delivery
+                val target = profiles.firstOrNull { it.id == delivery?.athleteId }
+                val session = displaySession
+                val reason = when {
+                    delivery == null -> item.error ?: "Не удалось прочитать план"
+                    session == null || report["deviceId"]?.jsonPrimitive?.contentOrNull != session.deviceId -> "План предназначен для другого телефона"
+                    delivery.diaryId != container.settings.diaryId -> "План предназначен для другого дневника"
+                    target == null || target.isArchived -> "Профиль плана отсутствует или скрыт"
+                    delivery.athleteId != ownerId -> "Для загрузки выберите профиль «${target.name}»"
+                    else -> null
                 }
-                else {
-                    Text("Учётная запись: ${status.username}")
-                    Text("План загрузится только после вашего нажатия. Старые программы и результаты сохранятся; цели активности с теми же ключами обновятся.", style = MaterialTheme.typography.bodySmall)
-                    FitButton("Обновить планы", { sync.scheduleSoon(immediate = true) }, kind = FitButtonKind.Outlined,
-                        enabled = !status.busy && status.enabled && applyingId == null)
-                    if (status.busy) Text("Получаем планы и разборы…")
-                    status.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (!status.enabled || status.wifiOnly) {
-                        Text(if (!status.enabled) "Синхронизация выключена. Полученные планы доступны без сети."
-                            else "Новые планы загружаются при подключении к безлимитной сети.",
-                            style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = onOpenSync, enabled = applyingId == null) { Text("Настройки синхронизации") }
-                    }
-                    if (deliveries.cards.isEmpty()) Text("Доставленных планов пока нет. Попросите ассистента отправить план в вашу учётную запись и обновите список.")
-                    if (deliveries.truncated) Text("Показаны последние сохранённые предложения (до 100, не более 8 МиБ). Для более старого плана попросите повторную доставку.", style = MaterialTheme.typography.bodySmall)
-                    deliveries.cards.forEach { item ->
-                        val report = item.report
-                        val id = report["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        val delivery = item.delivery
-                        val target = profiles.firstOrNull { it.id == delivery?.athleteId }
-                        val session = displaySession
-                        val reason = when {
-                            delivery == null -> item.error ?: "Не удалось прочитать план"
-                            session == null || report["deviceId"]?.jsonPrimitive?.contentOrNull != session.deviceId -> "План предназначен для другого телефона"
-                            delivery.diaryId != container.settings.diaryId -> "План предназначен для другого дневника"
-                            target == null || target.isArchived -> "Профиль плана отсутствует или скрыт"
-                            delivery.athleteId != ownerId -> "Для загрузки выберите профиль «${target.name}»"
-                            else -> null
-                        }
-                        var expanded by remember(id) { mutableStateOf(false) }
-                        var failure by remember(id, ownerId) { mutableStateOf<String?>(null) }
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(delivery?.plan?.name ?: report["title"]?.jsonPrimitive?.contentOrNull.orEmpty(), style = MaterialTheme.typography.titleSmall)
-                                Text(formatReportTime(report["createdAt"]?.jsonPrimitive?.contentOrNull.orEmpty()), style = MaterialTheme.typography.labelSmall)
-                                if (delivery != null) {
-                                    Text("Профиль: ${target?.name ?: delivery.athleteId}", style = MaterialTheme.typography.bodyMedium)
-                                    Text(delivery.plan.templates.joinToString("\n") { it.name }, style = MaterialTheme.typography.bodySmall)
-                                    val source = report["sourceSnapshotSha256"]?.jsonPrimitive?.contentOrNull
-                                    if (report["isStale"]?.jsonPrimitive?.booleanOrNull == true ||
-                                        (status.snapshotSha256 != null && source != status.snapshotSha256)) {
-                                        Text("После подготовки плана дневник изменился. Проверьте рекомендации перед загрузкой.", style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    if (reason == null && delivery.plan.key in imported) Text("План загружен", style = MaterialTheme.typography.labelLarge)
-                                    else FitButton(if (applyingId == id) "Загружаем…" else "Загрузить план", {
-                                        val captured = sync.store.session()
-                                        if (captured == null) failure = "Войдите в учётную запись заново"
-                                        else if (applyingId == null) {
-                                            applyingId = id; failure = null
-                                            scope.launch {
-                                                try {
-                                                    withContext(Dispatchers.IO) { importer.apply(report, captured) }
-                                                } catch (cancelled: CancellationException) { throw cancelled }
-                                                catch (error: Exception) { failure = error.message ?: "Не удалось загрузить план" }
-                                                finally { applyingId = null }
-                                            }
-                                        }
-                                    }, enabled = reason == null && applyingId == null, modifier = Modifier.fillMaxWidth())
-                                    failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                                    FitButton(if (expanded) "Скрыть содержание" else "Посмотреть план", { expanded = !expanded }, kind = FitButtonKind.Plain)
-                                    if (expanded) PlanContents(delivery.plan, preview = true)
-                                }
-                                reason?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                var expanded by remember(id) { mutableStateOf(false) }
+                var failure by remember(id, ownerId) { mutableStateOf<String?>(null) }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(delivery?.plan?.name ?: report["title"]?.jsonPrimitive?.contentOrNull.orEmpty(), style = MaterialTheme.typography.titleSmall)
+                        Text(formatReportTime(report["createdAt"]?.jsonPrimitive?.contentOrNull.orEmpty()), style = MaterialTheme.typography.labelSmall)
+                        if (delivery != null) {
+                            Text("Профиль: ${target?.name ?: delivery.athleteId}", style = MaterialTheme.typography.bodyMedium)
+                            Text(delivery.plan.templates.joinToString("\n") { it.name }, style = MaterialTheme.typography.bodySmall)
+                            val source = report["sourceSnapshotSha256"]?.jsonPrimitive?.contentOrNull
+                            if (report["isStale"]?.jsonPrimitive?.booleanOrNull == true ||
+                                (status.snapshotSha256 != null && source != status.snapshotSha256)) {
+                                Text("После подготовки плана дневник изменился. Проверьте рекомендации перед загрузкой.", style = MaterialTheme.typography.bodySmall)
                             }
+                            if (reason == null && delivery.plan.key in imported) Text("В моих программах", style = MaterialTheme.typography.labelLarge)
+                            else FitButton(if (applyingId == id) "Добавляем…" else "Добавить в мои программы", {
+                                val captured = sync.store.session()
+                                if (captured == null) failure = "Войдите в учётную запись заново"
+                                else if (applyingId == null) {
+                                    applyingId = id; failure = null
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) { importer.apply(report, captured) }
+                                        } catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (error: Exception) { failure = error.message ?: "Не удалось загрузить план" }
+                                        finally { applyingId = null }
+                                    }
+                                }
+                            }, enabled = reason == null && applyingId == null, modifier = Modifier.fillMaxWidth())
+                            failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                            FitButton(if (expanded) "Скрыть содержание" else "Посмотреть план", { expanded = !expanded }, kind = FitButtonKind.Plain)
+                            if (expanded) PlanContents(delivery.plan, preview = true)
                         }
+                        reason?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss, enabled = applyingId == null) { Text("Закрыть") } },
-    )
+        }
+    }
 }

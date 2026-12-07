@@ -1,4 +1,4 @@
-# Локальная расшифровка голосовой заметки о еде
+# Расшифровка голосовой заметки о еде
 
 Основной результат голосового ввода — приватный WAV PCM16, один канал, 16000 Гц,
 не длиннее 120 секунд. Он сохраняется независимо от распознавания. Приём пищи можно
@@ -39,3 +39,5 @@
 
 Другие первоисточники: [`createOnDeviceSpeechRecognizer`](https://developer.android.com/reference/android/speech/SpeechRecognizer#createOnDeviceSpeechRecognizer(android.content.Context)),
 [`RecognitionSupport`](https://developer.android.com/reference/android/speech/RecognitionSupport#getInstalledOnDeviceLanguages()).
+
+Отдельный режим «Расшифровать онлайн» запускает стандартную службу распознавания Android только после подтверждения. Она может передать запись своему провайдеру. Служба должна принимать готовое PCM-аудио и поддерживать русский язык. Для выбора этого режима ключ расчёта КБЖУ не требуется.

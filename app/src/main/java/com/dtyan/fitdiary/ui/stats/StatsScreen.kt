@@ -72,6 +72,7 @@ private val DAY_MONTH = DateTimeFormatter.ofPattern("dd.MM")
 fun StatsScreen(
     onOpenDay: (Long) -> Unit,
     onOpenWorkout: (Long) -> Unit,
+    onBack: (() -> Unit)? = null,
 ) = FitSectionScope(FitSection.STATS) {
     val container = LocalContext.current.appContainer
     val vm: StatsViewModel = viewModel {
@@ -98,7 +99,10 @@ fun StatsScreen(
     Scaffold(
         // Отступы системных панелей уже применяет внешний Scaffold в AppRoot — иначе они удвоятся
         contentWindowInsets = WindowInsets(0.dp),
-        topBar = { TabHeader(title = "Статистика") },
+        topBar = {
+            if (onBack == null) TabHeader(title = "Статистика")
+            else com.dtyan.fitdiary.ui.common.DetailTopBar("Прогресс в зале", onBack)
+        },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(innerPadding),

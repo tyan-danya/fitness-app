@@ -139,6 +139,7 @@ fun ExerciseLogScreen(
     onPlanComplete: ((Long) -> Unit)? = null,
     /** Подобрать замену: (тренировка участника, упражнение). */
     onReplaceExercise: ((Long, Long) -> Unit)? = null,
+    onParticipantChanged: (Long) -> Unit = {},
 ) = FitSectionScope(FitSection.WORKOUT) {
     val container = LocalContext.current.appContainer
     val groupFlow = remember(workoutId) { container.workoutRepository.observeGroupWorkouts(workoutId) }
@@ -160,10 +161,12 @@ fun ExerciseLogScreen(
         workoutId = selected.id, exerciseId = exerciseId, onBack = onBack,
         athleteName = names[selected.athleteId] ?: "Участник",
         participants = available, participantNames = names,
-        onSelect = { selectedId = it },
+        onSelect = { selectedId = it; onParticipantChanged(it) },
         onNext = if (available.size > 1) ({
             val index = available.indexOfFirst { it.id == selected.id }
-            selectedId = available[(index + 1) % available.size].id
+            val nextId = available[(index + 1) % available.size].id
+            selectedId = nextId
+            onParticipantChanged(nextId)
         }) else null,
         onNextExercise = { nextExerciseId ->
             if (nextExerciseId != null && onOpenExercise != null) onOpenExercise(selected.id, nextExerciseId)
@@ -287,11 +290,6 @@ private fun AthleteExerciseLogScreen(
                 contentPadding = PaddingValues(start = FitDimens.ScreenPadding, end = FitDimens.ScreenPadding, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(FitDimens.ItemGap),
             ) {
-                if (participants.size > 1) stickyHeader(key = "participants") {
-                    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
-                        ParticipantChips(participants, participantNames, workoutId, !ui.saving, onSelect)
-                    }
-                }
                 item(key = "photo") {
                     ExerciseHeaderBlock(
                         exerciseName = ui.exerciseName,
@@ -315,7 +313,6 @@ private fun AthleteExerciseLogScreen(
                             Text("План: упражнение ${plan.indexOf(planned) + 1} из ${plan.size}", style = MaterialTheme.typography.titleSmall)
                             planTarget(planned.targetSets, planned.targetReps)?.let {
                                 Text(it, style = MaterialTheme.typography.bodyLarge)
-                                Text("Это ориентир. Запишите свой фактический вес и повторы.", style = MaterialTheme.typography.bodySmall)
                             }
                             planned.note?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                             if (disliked && planned.completedAt == null && onReplace != null) FlowRow(
@@ -324,6 +321,15 @@ private fun AthleteExerciseLogScreen(
                                 FitButton("Подобрать замену", onReplace, kind = FitButtonKind.Plain, compact = true,
                                     icon = Icons.Rounded.SwapHoriz, enabled = !ui.saving)
                             }
+                        }
+                    }
+                }
+
+                if (participants.size > 1) stickyHeader(key = "participants") {
+                    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
+                        Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Кому записываем подход", style = MaterialTheme.typography.labelLarge)
+                            ParticipantChips(participants, participantNames, workoutId, !ui.saving, onSelect)
                         }
                     }
                 }
@@ -349,7 +355,6 @@ private fun AthleteExerciseLogScreen(
                     )
                     ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
                 }
-
                 if (plannedExercise != null) item(key = "complete_exercise") {
                     val colors = sectionColors()
                     when {

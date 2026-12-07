@@ -63,11 +63,16 @@ fun ActiveWorkoutScreen(
     onSaveTemplate: ((Long) -> Unit)? = null,
     /** Подобрать замену: (тренировка участника, упражнение). */
     onReplaceExercise: ((Long, Long) -> Unit)? = null,
+    preferredParticipantId: Long? = null,
+    onParticipantChanged: (Long) -> Unit = {},
 ) = FitSectionScope(FitSection.WORKOUT) {
     val container = LocalContext.current.appContainer
     var selectedId by rememberSaveable(workoutId) { mutableStateOf(workoutId) }
     val groupFlow = remember(selectedId) { container.workoutRepository.observeGroupWorkouts(selectedId) }
     val group by groupFlow.collectAsStateWithLifecycle(emptyList())
+    LaunchedEffect(preferredParticipantId, group) {
+        group.firstOrNull { it.id == preferredParticipantId && it.endedAt == null }?.let { selectedId = it.id }
+    }
     val athletes by container.profiles.profiles.collectAsStateWithLifecycle(emptyList())
     val selected = group.firstOrNull { it.id == selectedId && it.endedAt == null }
         ?: group.firstOrNull { it.endedAt == null }
@@ -80,13 +85,13 @@ fun ActiveWorkoutScreen(
     }
     ActiveAthleteWorkout(
         selected, group, athletes.associate { it.id to it.name },
-        onSelect = { selectedId = it },
+        onSelect = { selectedId = it; onParticipantChanged(it) },
         onAddExercise = { onAddExercise(selected.id) },
         onOpenExercise = { onOpenExercise(selected.id, it) },
         onBack = onWorkoutClosed,
         onIndividualClosed = {
             val next = group.firstOrNull { it.id != selected.id && it.endedAt == null }
-            if (next != null) selectedId = next.id else onWorkoutClosed()
+            if (next != null) { selectedId = next.id; onParticipantChanged(next.id) } else onWorkoutClosed()
         },
         onGroupClosed = onWorkoutClosed,
         onSaveTemplate = onSaveTemplate?.let { { it(selected.id) } },
@@ -135,7 +140,7 @@ private fun ActiveAthleteWorkout(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             DetailTopBar(
-                title = if (isMorning) "Утреннее занятие" else "Тренировка",
+                title = if (isMorning) "Утреннее занятие" else if (participants.size > 1) "Тренируемся вместе" else "Тренировка",
                 subtitle = "$name · начало в ${Format.time(selected.startedAt)}",
                 onBack = onBack,
                 backLabel = "На главную",
@@ -163,20 +168,19 @@ private fun ActiveAthleteWorkout(
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("active-workout-list"), contentPadding = PaddingValues(horizontal = FitDimens.ScreenPadding, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(FitDimens.ItemGap)) {
-            if (participants.size > 1) item("participants") { ParticipantChips(participants, names, selected.id, !busy, onSelect) }
+            if (participants.size > 1) item("participants") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Чья тренировка", style = MaterialTheme.typography.labelLarge)
+                    ParticipantChips(participants, names, selected.id, !busy, onSelect)
+                }
+            }
             if (isMorning || walking.isNotEmpty()) item("walking") {
                 MorningWalkingCard(walking, name, busy,
                     onAdd = { vm.clearError(); editingWalkingId = null; showWalking = true },
                     onEdit = { vm.clearError(); editingWalkingId = it.id; showWalking = true },
                     onDelete = { vm.clearError(); deletingWalkingId = it.id })
             }
-            item("summary") {
-                if (!isMorning || sets.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusPill("${sets.size} " + Format.plural(sets.size, "подход", "подхода", "подходов"))
-                    StatusPill("Тоннаж ${Format.volume(sets.sumOf { it.weightKg * it.reps })}")
-                }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-            }
+            if (error != null) item("error") { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) }
             if (planned.isNotEmpty()) item("plan_progress") {
                 val colors = sectionColors()
                 FitCard(color = colors.container, contentColor = colors.onContainer) {
@@ -195,6 +199,15 @@ private fun ActiveAthleteWorkout(
                             compact = true, icon = Icons.Rounded.SkipNext, enabled = !busy)
                     }
                     else Text("Все упражнения отмечены. Можно завершать тренировку.", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (!isMorning || sets.isNotEmpty()) item("summary") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Упражнения", style = MaterialTheme.typography.titleLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatusPill("${sets.size} " + Format.plural(sets.size, "подход", "подхода", "подходов"))
+                        StatusPill("Тоннаж ${Format.volume(sets.sumOf { it.weightKg * it.reps })}")
+                    }
                 }
             }
             if (groups.isEmpty()) item("empty") {
