@@ -136,13 +136,18 @@ class SkipDislikeReplaceUiTest {
         waitFor(hasText("Следующее: Тяга с опорой грудью"))
         runBlocking(Dispatchers.IO) { container.workoutRepository.skipExercise(workoutId, row, true) }
         waitFor(hasText("Следующее: Вставание со скамьи"))
-        compose.onNodeWithText("Пропустить в этой тренировке").performClick()
-        waitFor(hasText("Следующее: Ягодичный мост без веса"))
+        compose.onNodeWithText("Пропустить в этой тренировке").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        waitForDb { container.workoutRepository.observePlan(workoutId).first().first { it.exercise.id == bench }.skippedAt != null }
+        scrollTo(hasText("Следующее: Ягодичный мост без веса"))
+        compose.onNodeWithText("Следующее: Ягодичный мост без веса").assertIsDisplayed()
         compose.onNodeWithText("План: 0 из 3 · пропущено: 2").assertExists()
         capture("skip-active-workout-320dp-font130")
 
+        scrollTo(hasContentDescription("Действия: Тяга с опорой грудью"))
         compose.onAllNodesWithText("Вернуть").onFirst().performScrollTo().performClick()
-        waitFor(hasText("Следующее: Тяга с опорой грудью"))
+        waitForDb { container.workoutRepository.observePlan(workoutId).first().first { it.exercise.id == row }.skippedAt == null }
+        scrollTo(hasText("Следующее: Тяга с опорой грудью"))
+        compose.onNodeWithText("Следующее: Тяга с опорой грудью").assertIsDisplayed()
     }
 
     @Test fun dislikeOnExerciseScreenOffersReplacementAndIsPersonal() {
@@ -200,6 +205,10 @@ class SkipDislikeReplaceUiTest {
     @Test fun programsMarkDislikedExercisesAndTheEditorReplacesThemInPlace() {
         runBlocking(Dispatchers.IO) { container.exerciseRepository.setDisliked(bridge, true, 1) }
         render { TemplatesScreen(onBack = {}, onOpenWorkout = {}) }
+        waitFor(hasText("B — тяга и лёгкие ноги"))
+        scrollTo(hasTestTag("program-details-$programB"))
+        compose.onNodeWithTag("program-details-$programB").performClick()
+        scrollTo(hasText("Не нравится: Ягодичный мост без веса"))
         waitFor(hasText("Не нравится: Ягодичный мост без веса"))
         compose.onNodeWithText("3. Ягодичный мост без веса").assertExists()
         capture("programs-disliked-320dp-font130")

@@ -63,6 +63,7 @@ class DailyPushUpGoalUiTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
     private fun showCard() {
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("activity-day-list").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("activity-day-list").performScrollToNode(hasText("Отжимания за день"))
     }
     /** Карточка выше экрана 320 dp при шрифте 130 %: докручиваем до конкретной строки. */
@@ -134,8 +135,8 @@ class DailyPushUpGoalUiTest {
             container.settings.setPushUpDailyGoal(20, 1)
         }
         render()
-        waitForText("13 / 20 повторов")
         showCard()
+        waitForText("13 / 20 повторов")
         compose.onNodeWithText("Осталось: 7 повторов").assertIsDisplayed()
         compose.onNodeWithText("Ещё 3 повторов с поправкой на технику — в истории, без зачёта в цель.").assertExists()
         capture("daily-pushup-progress-320dp-font130")
@@ -148,14 +149,16 @@ class DailyPushUpGoalUiTest {
         waitForText("Повторы за один подход")
         compose.onNode(hasSetTextAction() and hasText("Повторы за один подход")).performTextReplacement("7")
         compose.onNodeWithText("Сохранить · Даня").performClick()
-        waitForText("20 / 20 повторов")
         showCard()
+        waitForText("20 / 20 повторов")
         showLine("Цель достигнута"); compose.onNodeWithText("Цель достигнута").assertIsDisplayed()
         runBlocking(Dispatchers.IO) { assertThat(container.settings.observePushUpDailyGoal(1).first()).isEqualTo(20) }
         compose.onNodeWithTag("activity-day-list").performScrollToIndex(0)
         compose.onNodeWithContentDescription("Предыдущий день").performClick()
-        waitForText("4 повторов засчитано")
+        waitForText("Вернуться к сегодня")
         showCard()
+        waitForText("4 повторов засчитано")
+        showLine("Цель настраивается для сегодняшнего дня")
         compose.onNodeWithText("Цель настраивается для сегодняшнего дня").assertIsDisplayed()
         compose.onNodeWithTag("daily-pushup-progress").assertDoesNotExist()
         compose.onNodeWithTag("daily-pushup-streak").assertDoesNotExist()

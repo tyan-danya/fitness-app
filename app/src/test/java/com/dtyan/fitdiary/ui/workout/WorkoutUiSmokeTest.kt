@@ -107,15 +107,17 @@ class WorkoutUiSmokeTest {
 
     @Test fun updateNotificationOpensDialog_onceAcrossGlobalProfileChange() {
         render { AppRoot(updateRequestNonce = 1) }
-        waitForText("Обновления ФитДневника")
-        compose.onNodeWithText("Обновления ФитДневника").assertIsDisplayed()
+        val updateTitle = hasText("Обновления") and hasAnyAncestor(isDialog())
+        waitForText("Установленная версия")
+        compose.onNode(updateTitle).assertIsDisplayed()
+        compose.onNodeWithText("Установленная версия").assertIsDisplayed()
         capture("update-dialog-320dp-font130")
-        compose.onNodeWithText("Закрыть", substring = false).performClick()
-        compose.onNodeWithText("Обновления ФитДневника").assertDoesNotExist()
+        compose.onNode(hasContentDescription("Назад") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNode(updateTitle).assertDoesNotExist()
         runBlocking(Dispatchers.IO) { container.profiles.select(friendId) }
         waitForText("Миша")
         compose.waitForIdle()
-        compose.onNodeWithText("Обновления ФитДневника").assertDoesNotExist()
+        compose.onNode(updateTitle).assertDoesNotExist()
         compose.onNodeWithTag("tab-programs").assertExists()
     }
 

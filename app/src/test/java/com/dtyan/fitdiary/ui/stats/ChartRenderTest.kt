@@ -61,7 +61,7 @@ class ChartRenderTest {
         val image = ImageBitmap(widthPx, heightPx)
         val canvas = Canvas(image)
         CanvasDrawScope().draw(density, LayoutDirection.Ltr, canvas, Size(widthPx.toFloat(), heightPx.toFloat())) {
-            drawRect(Color(0xFFFAFDFA))
+            drawRect(colors.surface)
             block()
         }
         FileOutputStream(File(outDir, "$name.png")).use {
@@ -122,21 +122,16 @@ class ChartRenderTest {
         // и НЕ закрашен у самого верха → рост снизу вверх.
         val pixels = IntArray(w * h)
         image.readPixels(pixels, 0, 0, w, h)
-        fun isAccent(x: Int, y: Int): Boolean {
-            val p = pixels[y * w + x]
-            val r = (p shr 16) and 0xFF
-            val g = (p shr 8) and 0xFF
-            val b = p and 0xFF
-            return b > 150 && r < 200 && g < 150 // фиолетовый градиент
-        }
+        val background = colors.surface.toArgb()
+        fun pixel(x: Int, y: Int) = pixels[y * w + x]
         val gutter = (w * 0.12f).toInt()
         val slot = (w - gutter - 4) / 8f
         val x = (gutter + slot * 6 + slot / 2).toInt()
-        assertThat(isAccent(x, (h * 0.80f).toInt())).isTrue() // низ столбика закрашен
-        assertThat(isAccent(x, (h * 0.02f).toInt())).isFalse() // над графиком — фон
+        assertThat(pixel(x, (h * 0.80f).toInt())).isNotEqualTo(background) // низ столбика закрашен
+        assertThat(pixel(x, (h * 0.02f).toInt())).isEqualTo(background) // над графиком — фон
         // Нулевая неделя («27.07», 1-й слот): в середине высоты — фон
         val x0 = (gutter + slot / 2).toInt()
-        assertThat(isAccent(x0, h / 2)).isFalse()
+        assertThat(pixel(x0, h / 2)).isEqualTo(background)
     }
 
     @Test

@@ -90,7 +90,6 @@ class MealQuickCaptureUiTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("meal-description").fetchSemanticsNodes().isEmpty() }
         waitFor("КБЖУ пока не рассчитаны")
         compose.onNodeWithText("Итог неполный: без расчёта 1 приём").assertExists()
-        compose.onNodeWithText("Записи сохранены без КБЖУ").assertExists()
         compose.onAllNodes(isDialog()).assertCountEquals(0)
         runBlocking(Dispatchers.IO) {
             val meal = container.nutritionRepository.getAllOnce(1).single()
@@ -99,6 +98,8 @@ class MealQuickCaptureUiTest {
             assertThat(meal.servingG).isNull()
         }
         capture("meal-pending-summary-320dp-font130")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Синхронизация и разборы"))
+        compose.onNodeWithText("Записи сохранены без КБЖУ").assertExists()
         compose.onNodeWithText("Синхронизация и разборы").performScrollTo().assertIsDisplayed().performClick()
         compose.onNode(hasText("Синхронизация и разборы") and hasAnyAncestor(isDialog())).assertExists()
     }
