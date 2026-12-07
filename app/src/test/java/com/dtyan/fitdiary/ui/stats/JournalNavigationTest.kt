@@ -1,5 +1,6 @@
 package com.dtyan.fitdiary.ui.stats
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -18,9 +19,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = FitDiaryApp::class, qualifiers = "w411dp-h900dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class JournalNavigationTest {
     @get:Rule val compose = createComposeRule()
 
@@ -46,15 +49,20 @@ class JournalNavigationTest {
         }
         compose.setContent { FitDiaryTheme(darkTheme = false) { AppRoot() } }
         compose.onNodeWithTag("tab-journal").performClick()
+        waitFor(hasContentDescription("Предыдущая неделя"))
         compose.onNodeWithContentDescription("Предыдущая неделя").performClick()
         compose.onNodeWithText("Еда").performClick()
         waitFor(hasText(targetName))
         compose.onNodeWithText(targetName).performScrollTo().performClick()
         waitFor(hasTestTag("meal-description") and hasText(targetName))
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
         compose.onNodeWithTag("meal-description").performTextReplacement(editedName)
-        compose.onNodeWithTag("meal-editor-save").performClick()
+        compose.onNodeWithTag("meal-description").assertTextContains(editedName)
+        compose.onNodeWithTag("meal-editor-save").assertIsDisplayed().assertIsEnabled().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("meal-editor-save").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("tab-journal").performClick()
+        waitFor(hasTestTag("tab-journal") and SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
         waitFor(hasText(editedName))
         compose.onNodeWithText(Format.dateWithDayOfWeek(date)).assertExists()
         compose.onNodeWithText("Еда").assertIsSelected()
