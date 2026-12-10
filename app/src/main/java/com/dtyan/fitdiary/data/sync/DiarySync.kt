@@ -16,6 +16,10 @@ import androidx.work.workDataOf
 import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.data.SettingsStore
 import com.dtyan.fitdiary.data.db.AppDatabase
+import com.dtyan.fitdiary.data.repo.ActivityRepository
+import com.dtyan.fitdiary.data.repo.AndroidActivityClock
+import com.dtyan.fitdiary.data.repo.PlanBundleRepository
+import com.dtyan.fitdiary.data.repo.TemplateRepository
 import com.dtyan.fitdiary.export.BackupManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,7 +54,10 @@ class DiarySync(
     private val settings: SettingsStore,
     val store: SyncStore = SyncStore(context),
     private val api: SyncTransport = SyncApi(),
+    plans: PlanBundleRepository = PlanBundleRepository(database, TemplateRepository(database),
+        ActivityRepository(database, clock = AndroidActivityClock(context))),
 ) {
+    private val dailyImporter = AccountPlanImporter(database, plans, store, { settings.diaryId })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val reportMutex = Mutex()
@@ -80,6 +87,15 @@ class DiarySync(
         scope.launch {
             database.invalidationTracker.addObserver(observer)
             settings.settings.drop(1).collect { scheduleSoon() }
+        }
+        scope.launch {
+            reportMutex.withLock {
+                val session = store.session() ?: return@withLock
+                try {
+                    dailyImporter.applyDailyFromCache(session)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { store.planError(session, syncFailureMessage(error)) }
+            }
         }
         schedulePeriodic()
         scheduleSoon()
@@ -138,7 +154,7 @@ class DiarySync(
         if (!status.signedIn || !status.enabled || !network.value.allows(status.wifiOnly)) return
         if (foregroundCheck?.isActive == true || status.planRead == PlanRead.CHECKING) return
         val now = System.currentTimeMillis()
-        if (!force && (recent(status.lastPlansAt, now) || recent(lastAttempt, now))) return
+        if (!force && (recent(lastAttempt, now) || status.planError == null && recent(status.lastPlansAt, now))) return
         val session = store.session() ?: return
         lastAttempt = now
         store.setPlanRead(session, PlanRead.QUEUED)
@@ -166,19 +182,30 @@ class DiarySync(
             if (!current(session)) return
             val status = store.status.value
             val refreshedWhileQueued = requestedVersion != null && requestedVersion != status.reportsVersion
-            if ((!force || refreshedWhileQueued) && recent(status.lastPlansAt) && status.planError == null) {
-                store.setPlanRead(session, PlanRead.IDLE)
-                return
-            }
+            val useCache = (!force || refreshedWhileQueued) && recent(status.lastPlansAt) && status.planError == null
             store.setPlanRead(session, PlanRead.CHECKING)
             try {
-                val reports = ReportHistory.fetch(session.deviceId, store.planReports(session)) { path ->
+                if (!useCache) {
+                    val reports = try {
+                        ReportHistory.fetch(session.deviceId, store.planReports(session)) { path ->
+                            currentCoroutineContext().ensureActive()
+                            require(current(session)) { "Подключение изменилось" }
+                            api.request("GET", path, session.token)
+                        }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) {
+                        if (error !is SyncApiException || error.statusCode != 401) {
+                            // The cache may have been committed before a process death or Room write failure.
+                            try { dailyImporter.applyDailyFromCache(session) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (local: Exception) { error.addSuppressed(local) }
+                        }
+                        throw error
+                    }
                     currentCoroutineContext().ensureActive()
-                    require(current(session)) { "Подключение изменилось" }
-                    api.request("GET", path, session.token)
+                    if (current(session)) store.cacheReportHistory(session, reports)
                 }
-                currentCoroutineContext().ensureActive()
-                if (current(session)) store.cacheReportHistory(session, reports)
+                dailyImporter.applyDailyFromCache(session)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (current(session)) {

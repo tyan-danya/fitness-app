@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dtyan.fitdiary.appContainer
+import com.dtyan.fitdiary.data.repo.DailyStrengthDelivery
 import com.dtyan.fitdiary.data.repo.PlanBundleRepository
 import com.dtyan.fitdiary.data.sync.*
 import com.dtyan.fitdiary.ui.common.FitButton
@@ -57,11 +58,24 @@ fun AccountPlansDialog(sync: DiarySync, onOpenSync: () -> Unit, onDismiss: () ->
     val schedules by remember(ownerId) { plans.observePlans(ownerId) }.collectAsStateWithLifecycle(emptyList())
     val imported = remember(schedules) {
         schedules.filter { row ->
+            if (row.planKey.startsWith(DailyStrengthDelivery.PREFIX)) return@filter true
             val stored = runCatching { com.dtyan.fitdiary.export.PlanBundleExchange.parse(row.documentJson) }.getOrNull()
             stored != null && (stored.sequentialStrength || stored.templates.isEmpty())
         }.mapTo(mutableSetOf()) { it.planKey }
     }
     val deliveries by rememberAccountPlanCards(sync)
+    val visibleCards = remember(deliveries, displaySession, ownerId) {
+        deliveries.cards.filter { card ->
+            val addressed = card.delivery
+            addressed == null || !DailyStrengthDelivery.isDaily(addressed.plan) ||
+                (addressed.athleteId == ownerId && addressed.diaryId == container.settings.diaryId &&
+                    card.report["deviceId"]?.jsonPrimitive?.contentOrNull == displaySession?.deviceId)
+        }.distinctBy { card ->
+            val addressed = card.delivery
+            if (addressed != null && DailyStrengthDelivery.isDaily(addressed.plan)) "daily/${addressed.plan.key}"
+            else card.report["id"]?.jsonPrimitive?.contentOrNull
+        }
+    }
     val importer = remember(container, sync) {
         AccountPlanImporter(container.database, plans, sync.store, { container.settings.diaryId }, { container.profiles.activeId.value })
     }
@@ -70,20 +84,22 @@ fun AccountPlansDialog(sync: DiarySync, onOpenSync: () -> Unit, onDismiss: () ->
     LaunchedEffect(sync, status.signedIn) { sync.checkPlans() }
     SettingsPage("Планы из аккаунта", onBack = { if (applyingId == null) onDismiss() }) {
         if (!status.signedIn) {
-            Text("Войдите, чтобы получить программы для своего профиля.")
+            Text("Войдите, чтобы получать ежедневные рекомендации для своего профиля.")
             FitButton("Подключить аккаунт", onOpenSync, modifier = Modifier.fillMaxWidth())
         }
         else {
             Text("Учётная запись: ${status.username}")
             PlanCheckStatus(sync, status, onOpenSync)
-            Text("Полученные программы", style = MaterialTheme.typography.titleMedium)
-            Text("При применении нового плана силовые занятия выстроятся по порядку. Цели домашней активности обновятся для выбранного профиля.", style = MaterialTheme.typography.bodySmall)
-            if (deliveries.cards.isEmpty()) Text("Пока нет полученных программ. Новые планы появятся после автоматической проверки.")
+            FitButton("Синхронизация и разборы дневника", onOpenSync, kind = FitButtonKind.Plain)
+            Text("Полученные планы", style = MaterialTheme.typography.titleMedium)
+            Text("Ежедневный план обновляет очередь автоматически. Сохранённые занятия доступны офлайн.", style = MaterialTheme.typography.bodySmall)
+            if (visibleCards.isEmpty()) Text("Для этого профиля пока нет полученных планов.")
             if (deliveries.truncated) Text("Показаны последние сохранённые предложения (до 100, не более 8 МиБ). Для более старого плана попросите повторную доставку.", style = MaterialTheme.typography.bodySmall)
-            deliveries.cards.forEach { item ->
+            visibleCards.forEach { item ->
                 val report = item.report
                 val id = report["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val delivery = item.delivery
+                val daily = delivery != null && DailyStrengthDelivery.isDaily(delivery.plan)
                 val target = profiles.firstOrNull { it.id == delivery?.athleteId }
                 val session = displaySession
                 val reason = when {
@@ -102,14 +118,17 @@ fun AccountPlansDialog(sync: DiarySync, onOpenSync: () -> Unit, onDismiss: () ->
                         Text(formatReportTime(report["createdAt"]?.jsonPrimitive?.contentOrNull.orEmpty()), style = MaterialTheme.typography.labelSmall)
                         if (delivery != null) {
                             Text("Профиль: ${target?.name ?: delivery.athleteId}", style = MaterialTheme.typography.bodyMedium)
-                            Text(delivery.plan.templates.joinToString("\n") { it.name }, style = MaterialTheme.typography.bodySmall)
+                            if (daily && !expanded) Text(delivery.plan.overview, style = MaterialTheme.typography.bodyMedium)
+                            if (!expanded) Text(delivery.plan.templates.joinToString("\n") { DailyStrengthDelivery.displayTitle(it.name) },
+                                style = MaterialTheme.typography.bodySmall)
                             val source = report["sourceSnapshotSha256"]?.jsonPrimitive?.contentOrNull
                             if (report["isStale"]?.jsonPrimitive?.booleanOrNull == true ||
                                 (status.snapshotSha256 != null && source != status.snapshotSha256)) {
-                                Text("После подготовки плана дневник изменился. Проверьте рекомендации перед загрузкой.", style = MaterialTheme.typography.bodySmall)
+                                Text("После подготовки плана дневник изменился.", style = MaterialTheme.typography.bodySmall)
                             }
                             if (reason == null && delivery.plan.key in imported) Text("План сохранён", style = MaterialTheme.typography.labelLarge)
-                            else FitButton(if (applyingId == id) "Применяем…" else "Применить план", {
+                            else if (daily && reason == null) Text("Получен ежедневный план", style = MaterialTheme.typography.labelLarge)
+                            else if (!daily) FitButton(if (applyingId == id) "Применяем…" else "Применить план", {
                                 val captured = sync.store.session()
                                 if (captured == null) failure = "Войдите в учётную запись заново"
                                 else if (applyingId == null) {

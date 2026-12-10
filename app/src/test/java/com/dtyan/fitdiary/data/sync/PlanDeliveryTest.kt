@@ -86,4 +86,50 @@ class PlanDeliveryTest {
         assertThat(result.plans.reports).isEmpty()
         assertThat(result.latest["reports"]!!.jsonArray.first()).isEqualTo(text)
     }
+
+    @Test fun truncatedLegacyCacheRescansOnceAndKeepsLatestRevisionForEachDiaryAndAthlete() = runBlocking {
+        val device = UUID.randomUUID().toString()
+        val otherDiary = UUID.randomUUID().toString()
+        val fixture = examplePlan()
+        val template = fixture.getValue("templates").jsonArray.single().jsonObject
+        val session = JsonObject(template + ("name" to JsonPrimitive("a0000000-0000-4000-8000-000000000001 | Зал")))
+        fun daily(day: String, diary: String = TEST_DIARY, athlete: Long = 1): JsonObject {
+            val plan = JsonObject(fixture + mapOf("key" to JsonPrimitive("daily-queue-$day"), "strengthMode" to JsonPrimitive("sequence"),
+                "activities" to JsonArray(emptyList()), "templates" to JsonArray(listOf(session))))
+            return deliveredReport(device, buildJsonObject {
+                put("format", PlanDelivery.FORMAT); put("diaryId", diary); put("athleteId", athlete); put("plan", plan)
+            }.toString())
+        }
+        val ordinary = List(100) { deliveredReport(device) }
+        val olderRevision = daily("20261210")
+        val malformed = daily("20260230", athlete = 3)
+        val required = listOf(daily("20261210-001"), daily("20261209", athlete = 2), daily("20261208", otherDiary))
+        val pages = (ordinary + olderRevision + malformed + required).chunked(10)
+        val legacy = CachedPlanReports(ordinary.first().getValue("id").jsonPrimitive.content, ordinary, truncated = true)
+        var pageIndex = 0
+        val updated = ReportHistory.fetch(device, legacy) {
+            val rows = pages[pageIndex++]
+            reportPage(rows, if (pageIndex < pages.size) rows.last().getValue("id").jsonPrimitive.content else null)
+        }
+        assertThat(pageIndex).isEqualTo(pages.size)
+        assertThat(updated.plans.reports).containsExactlyElementsIn(ordinary.take(97) + required).inOrder()
+        val incremental = ReportHistory.fetch(device, updated.plans) { path ->
+            assertThat(path).doesNotContain("before=")
+            reportPage(ordinary.take(10), ordinary[9].getValue("id").jsonPrimitive.content)
+        }
+        assertThat(incremental.plans).isEqualTo(updated.plans)
+
+        // A new page of larger ordinary deliveries can also exhaust the byte limit well before 100 rows.
+        val padded = deliveryBody() + " ".repeat(95_000)
+        val largePages = List(95) { deliveredReport(device, padded) }.chunked(10)
+        pageIndex = 0
+        val byteLimited = ReportHistory.fetch(device, updated.plans) {
+            val rows = largePages[pageIndex++]
+            reportPage(rows, if (pageIndex < largePages.size) rows.last().getValue("id").jsonPrimitive.content else null)
+        }
+        val retainedLarge = byteLimited.plans.reports.count { it.getValue("body").jsonPrimitive.content == padded }
+        assertThat(retainedLarge).isLessThan(95)
+        assertThat(byteLimited.plans.reports.takeLast(required.size)).containsExactlyElementsIn(required).inOrder()
+        assertThat(byteLimited.plans.truncated).isTrue()
+    }
 }

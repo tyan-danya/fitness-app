@@ -99,9 +99,8 @@ interface WorkoutDao {
     suspend fun getActiveOnce(athleteId: Long = 1L): Workout?
     @Query("""SELECT w.note FROM workouts w
         WHERE w.athleteId = :athleteId AND w.kind = 'STRENGTH' AND w.endedAt IS NOT NULL
-          AND w.note GLOB :visitPattern AND EXISTS (SELECT 1 FROM workout_sets s WHERE s.workoutId = w.id)
-        ORDER BY w.id DESC LIMIT 1""")
-    suspend fun lastCompletedQueueVisit(athleteId: Long, visitPattern: String): String?
+          AND w.note GLOB :visitPattern AND EXISTS (SELECT 1 FROM workout_sets s WHERE s.workoutId = w.id)""")
+    suspend fun completedQueueVisits(athleteId: Long, visitPattern: String): List<String>
     @Query("SELECT * FROM workouts WHERE id = :id")
     fun observeById(id: Long): Flow<Workout?>
     @Query("SELECT * FROM workouts WHERE id = :id")

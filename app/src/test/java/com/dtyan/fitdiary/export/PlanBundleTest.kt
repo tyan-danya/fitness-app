@@ -62,6 +62,39 @@ class PlanBundleTest {
     }
     @After fun tearDown() { db.close() }
 
+    @Test fun newerDailyRevisionReplacesOnlyItsOwnProfileAndRejectsMalformedDailyPackages() = runTest {
+        val sessionId = "45d260fe-58d8-43b2-baa3-3b800ae87c42"
+        val legacy = examplePlan()
+        val original = legacy.getValue("templates").jsonArray.single().jsonObject
+        fun revision(key: String, names: List<String> = listOf("$sessionId | Силовая")) = PlanBundleExchange.parse(
+            JsonObject(legacy + mapOf(
+                "key" to JsonPrimitive(key), "strengthMode" to JsonPrimitive("sequence"), "activities" to JsonArray(emptyList()),
+                "templates" to JsonArray(names.map { JsonObject(original + ("name" to JsonPrimitive(it))) }),
+            )).toString()
+        )
+        val old = revision("daily-queue-20261210")
+        val new = revision("daily-queue-20261210-001")
+        db.athleteDao().insert(Athlete(2, "Друг"))
+        assertThat(plans.importPlan(old, 2)).isTrue()
+        assertThat(plans.importPlan(old, 1)).isTrue()
+        val unrelatedKey = "daily-queue-test"
+        val unrelated = JsonObject(legacy + ("key" to JsonPrimitive(unrelatedKey)))
+        db.activityDao().insertPlan(com.dtyan.fitdiary.data.db.ActivityPlan(athleteId = 1, planKey = unrelatedKey,
+            name = "Личный календарь", documentJson = unrelated.toString()))
+        assertThat(plans.importPlan(new, 1)).isTrue()
+        assertThat(plans.importPlan(old, 1)).isFalse()
+        assertThat(plans.importPlan(new, 1)).isFalse()
+        assertThat(plans.observePlans(1).first().map { it.planKey }).containsExactly(new.key, unrelatedKey)
+        assertThat(plans.observePlans(2).first().map { it.planKey }).containsExactly(old.key)
+        assertThat(DailyStrengthDelivery.displayTitle(new.templates.single().name)).isEqualTo("Силовая")
+        val invalid = listOf(revision("daily-queue-20260230"), revision("daily-queue-20261211", listOf("Без ключа")),
+            revision("daily-queue-20261211", listOf("$sessionId | Первая", "$sessionId | Вторая")))
+        for (plan in invalid) {
+            assertThat(runCatching { plans.importPlan(plan, 1) }.isFailure).isTrue()
+        }
+        assertThat(DailyStrengthDelivery.latest(plans.observePlans(1).first())?.key).isEqualTo(new.key)
+    }
+
     @Test fun importsOneWholePlanWithoutInventingResultsAndRepeatedImportKeepsEdits() = runTest {
         val preview = PlanBundleExchange.parse(examplePlan().toString())
         assertThat(plans.importPlan(preview, 1)).isTrue()

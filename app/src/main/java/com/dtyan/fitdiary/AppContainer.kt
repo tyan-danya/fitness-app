@@ -13,6 +13,7 @@ import com.dtyan.fitdiary.data.repo.NutritionRepository
 import com.dtyan.fitdiary.data.repo.StatsRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
 import com.dtyan.fitdiary.data.repo.RollingWorkoutRepository
+import com.dtyan.fitdiary.data.repo.PlanBundleRepository
 import com.dtyan.fitdiary.data.repo.TemplateRepository
 import com.dtyan.fitdiary.data.repo.ActivityRepository
 import com.dtyan.fitdiary.data.repo.AndroidActivityClock
@@ -34,6 +35,7 @@ class AppContainer(context: Context) {
     val updater = AppUpdater(appContext)
     val templateRepository = TemplateRepository(database, profiles.activeId)
     val activityRepository = ActivityRepository(database, profiles.activeId, AndroidActivityClock(appContext))
+    val planBundles = PlanBundleRepository(database, templateRepository, activityRepository)
     val rollingWorkouts = RollingWorkoutRepository(database, settings)
 
     val workoutRepository = WorkoutRepository(
@@ -60,7 +62,7 @@ class AppContainer(context: Context) {
     val nutritionEstimator = NutritionEstimator(settings = { settings.settings.value })
     val estimateExchange = EstimateExchange(appContext, { settings.diaryId }, { profiles.activeId.value })
     val backupManager = BackupManager(appContext, database, settings)
-    val diarySync = DiarySync(appContext, database, backupManager, settings)
+    val diarySync = DiarySync(appContext, database, backupManager, settings, plans = planBundles)
 }
 
 /** Доступ к контейнеру из Compose/классов по Context. */

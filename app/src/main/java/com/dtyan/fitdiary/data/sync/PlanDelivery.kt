@@ -2,12 +2,13 @@ package com.dtyan.fitdiary.data.sync
 
 import com.dtyan.fitdiary.export.PlanBundleExchange
 import com.dtyan.fitdiary.export.PlanBundlePreview
+import com.dtyan.fitdiary.data.repo.DailyStrengthDelivery
 import kotlinx.serialization.json.*
 import java.util.UUID
 
 data class DeliveredPlan(val diaryId: String, val athleteId: Long, val plan: PlanBundlePreview)
 
-/** Data only: applying an authenticated delivery always requires a separate user action. */
+/** Authenticated daily prescriptions may update the addressed profile's queue during sync. */
 object PlanDelivery {
     const val FORMAT = "fitdiary-plan-delivery/1"
     fun isDelivery(body: String): Boolean = runCatching {
@@ -33,6 +34,7 @@ data class CachedPlanReports(
     val headId: String? = null,
     val reports: List<JsonObject> = emptyList(),
     val truncated: Boolean = false,
+    val dailyPriority: Boolean = false,
 )
 data class FetchedReports(val latest: JsonObject, val plans: CachedPlanReports)
 
@@ -40,19 +42,39 @@ data class FetchedReports(val latest: JsonObject, val plans: CachedPlanReports)
 object ReportHistory {
     const val MAX_PLANS = 100
     const val MAX_CACHE_BYTES = 8 * 1024 * 1024
+    private data class CachedRow(val id: String, val report: JsonObject, val bytes: Int, val owner: Pair<String, Long>?)
+    private data class Revision(val key: String, val reportId: String)
+
     suspend fun fetch(deviceId: String, previous: CachedPlanReports,
                       get: suspend (String) -> JsonObject): FetchedReports {
         require(UUID.fromString(deviceId).toString() == deviceId)
         var cursor: String? = null
         val cursors = mutableSetOf<String>()
-        val found = linkedMapOf<String, JsonObject>()
+        val cutoff = previous.headId.takeUnless { previous.truncated && !previous.dailyPriority }
+        val found = mutableListOf<CachedRow>()
+        val seen = mutableSetOf<String>()
+        val newest = mutableMapOf<Pair<String, Long>, Revision>()
         var bytes = 0
         var truncated = previous.truncated
         fun retain(id: String, row: JsonObject) {
-            if (id in found) return
+            if (!seen.add(id)) return
+            val body = row["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val delivery = runCatching { PlanDelivery.parse(body) }.getOrNull()?.takeIf { DailyStrengthDelivery.isDaily(it.plan) }
+            val owner = delivery?.let { it.diaryId to it.athleteId }
+            if (delivery != null && owner != null) {
+                val current = newest[owner]
+                if (current == null || delivery.plan.key > current.key) newest[owner] = Revision(delivery.plan.key, id)
+            }
             val size = row.toString().toByteArray(Charsets.UTF_8).size + 1
-            if (found.size >= MAX_PLANS || bytes + size > MAX_CACHE_BYTES - 1024) truncated = true
-            else { found[id] = row; bytes += size }
+            bytes += size
+            found += CachedRow(id, row, size, owner)
+            while (found.size > MAX_PLANS || bytes > MAX_CACHE_BYTES - 1024) {
+                // Keep chronological order. First evict the oldest row that is not an owner's latest
+                // prescription. If the prescriptions alone exceed the hard limit, keep the most recent reports.
+                val ordinary = found.indexOfLast { it.owner == null || newest[it.owner]?.reportId != it.id }
+                bytes -= found.removeAt(if (ordinary >= 0) ordinary else found.lastIndex).bytes
+                truncated = true
+            }
         }
         var latest: JsonObject? = null
         var head: String? = null
@@ -69,7 +91,7 @@ object ReportHistory {
                 rows.forEach { value ->
                     val row = value.jsonObject
                     val id = row["id"]?.jsonPrimitive?.contentOrNull
-                    if (id != null && id == previous.headId) reachedPrevious = true
+                    if (id != null && id == cutoff) reachedPrevious = true
                     if (!reachedPrevious && id != null &&
                         row["deviceId"]?.jsonPrimitive?.contentOrNull == deviceId &&
                         PlanDelivery.isDelivery(row["body"]?.jsonPrimitive?.contentOrNull.orEmpty())) {
@@ -84,6 +106,7 @@ object ReportHistory {
                 }
         }
         previous.reports.forEach { row -> row["id"]?.jsonPrimitive?.contentOrNull?.let { retain(it, row) } }
-        return FetchedReports(requireNotNull(latest), CachedPlanReports(head ?: previous.headId, found.values.toList(), truncated))
+        return FetchedReports(requireNotNull(latest), CachedPlanReports(head ?: previous.headId,
+            found.map { it.report }, truncated, dailyPriority = true))
     }
 }

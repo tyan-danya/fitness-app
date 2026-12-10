@@ -25,9 +25,8 @@ fun UnavailableEquipmentSettings() {
     if (missing.isEmpty()) { LaunchedEffect(owner) { open = false }; return }
     FitButton("Нет в моём зале · ${missing.size}", { open = true }, Modifier.fillMaxWidth(), kind = FitButtonKind.Outlined)
     if (open) {
-        val catalog by produceState<List<Exercise>>(emptyList(), owner, missing) {
-            value = container.database.exerciseDao().getAllOnce()
-        }
+        var catalog by remember(owner) { mutableStateOf(emptyList<Exercise>()) }
+        LaunchedEffect(owner, missing) { catalog = container.database.exerciseDao().getAllOnce() }
         AlertDialog(onDismissRequest = { open = false }, title = { Text("Нет в моём зале") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

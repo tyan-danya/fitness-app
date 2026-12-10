@@ -8,6 +8,7 @@ import com.dtyan.fitdiary.data.SettingsStore
 import com.dtyan.fitdiary.data.db.AppDatabase
 import com.dtyan.fitdiary.data.db.Athlete
 import com.dtyan.fitdiary.export.BackupManager
+import com.dtyan.fitdiary.export.examplePlan
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CancellationException
@@ -34,6 +35,7 @@ class DiarySyncTest {
     private lateinit var store: SyncStore
     private lateinit var sync: DiarySync
     private lateinit var api: Relay
+    private lateinit var diaryId: String
 
     @Before fun setup() = runBlocking {
         context = ApplicationProvider.getApplicationContext()
@@ -42,6 +44,7 @@ class DiarySyncTest {
         database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         database.athleteDao().insert(Athlete(1, "Synthetic athlete"))
         val settings = SettingsStore(context)
+        diaryId = settings.diaryId
         store = SyncStore(context, object : SecretCipher {
             override fun encrypt(value: String) = "protected:$value"
             override fun decrypt(value: String) = value.removePrefix("protected:")
@@ -54,6 +57,64 @@ class DiarySyncTest {
     private suspend fun send() {
         val session = store.session()!!
         sync.synchronize(session.accountId, session.generation)
+    }
+
+    private fun dailyReport(owner: Long, day: String, diary: String = diaryId,
+                            device: String = store.session()!!.deviceId): JsonObject {
+        val fixture = examplePlan()
+        val template = fixture.getValue("templates").jsonArray.single().jsonObject
+        val session = JsonObject(template + ("name" to JsonPrimitive("a0000000-0000-4000-8000-000000000001 | Зал")))
+        val plan = JsonObject(fixture + mapOf("key" to JsonPrimitive("daily-queue-$day"),
+            "strengthMode" to JsonPrimitive("sequence"), "templates" to JsonArray(listOf(session)), "activities" to JsonArray(emptyList())))
+        val body = buildJsonObject {
+            put("format", PlanDelivery.FORMAT); put("diaryId", diary); put("athleteId", owner); put("plan", plan)
+        }
+        return deliveredReport(device, body.toString())
+    }
+
+    @Test fun workerAutomaticallyInstallsOnlyLatestDailyPrescriptionForEachAddressedActiveAthlete() = runBlocking {
+        database.athleteDao().insert(Athlete(2, "Synthetic friend"))
+        database.athleteDao().insert(Athlete(3, "Archived", isArchived = true))
+        val rows = listOf(
+            dailyReport(2, "20261208"), dailyReport(2, "20261210"), dailyReport(2, "20261209"),
+            dailyReport(2, "20261212", diary = UUID.randomUUID().toString()),
+            dailyReport(2, "20261212", device = UUID.randomUUID().toString()),
+            dailyReport(3, "20261210"), dailyReport(4, "20261210"),
+            deliveredReport(store.session()!!.deviceId, deliveryBody(diaryId)),
+        )
+        api.result = reportPage(rows)
+        send()
+        assertThat(database.activityDao().getPlans(1)).isEmpty()
+        val saved = database.activityDao().getPlans(2).single()
+        assertThat(saved.planKey).isEqualTo("daily-queue-20261210")
+        assertThat(database.activityDao().getPlans(3)).isEmpty()
+        assertThat(database.activityDao().getPlans(4)).isEmpty()
+        send()
+        assertThat(api.reportReads).isEqualTo(1)
+        assertThat(database.activityDao().getPlans(2)).containsExactly(saved)
+    }
+
+    @Test fun failedDailyWriteRetriesCommittedCacheEvenWhenNextRequestFailsOrSyncWasDisabled() = runBlocking {
+        val report = dailyReport(1, "20261210")
+        api.result = reportPage(listOf(report))
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER fail_test_daily BEFORE INSERT ON activity_plans
+            BEGIN SELECT RAISE(ABORT, 'Synthetic storage failure'); END""")
+        assertThat(runCatching { send() }.isFailure).isTrue()
+        assertThat(store.planReports().reports).containsExactly(report)
+        assertThat(database.activityDao().getPlans(1)).isEmpty()
+        sql.execSQL("DROP TRIGGER fail_test_daily")
+        api.reportsFail = true
+        store.setEnabled(false)
+        send()
+        assertThat(database.activityDao().getPlans(1)).isEmpty()
+        store.setEnabled(true)
+        assertThat(runCatching { send() }.exceptionOrNull()).isInstanceOf(UnknownHostException::class.java)
+        assertThat(database.activityDao().getPlans(1).single().planKey).isEqualTo("daily-queue-20261210")
+        api.reportsFail = false
+        send()
+        assertThat(store.status.value.planError).isNull()
+        assertThat(database.activityDao().getPlans(1)).hasSize(1)
     }
     @Test fun responseLostAfterCommitRetriesTheSameBytesAndRequestId() = runBlocking {
         api.loseNextResponse = true
@@ -124,6 +185,7 @@ class DiarySyncTest {
         var requests = 0
         var reportReads = 0
         var reportsFail = false
+        var result: JsonObject? = null
         var loseNextResponse = false
         var onSnapshotRead: (() -> Unit)? = null
         val puts = mutableListOf<Triple<String?, String, Long?>>()
@@ -134,7 +196,7 @@ class DiarySyncTest {
             if (method == "GET" && path.startsWith("/reports")) {
                 reportReads++
                 if (reportsFail) throw UnknownHostException("Unable to resolve host synthetic.invalid")
-                return Json.parseToJsonElement("""{"reports":[{"title":"Synthetic report","body":"Test only"}]}""").jsonObject
+                return result ?: Json.parseToJsonElement("""{"reports":[{"title":"Synthetic report","body":"Test only"}]}""").jsonObject
             }
             if (method == "GET" && path.endsWith("/snapshot")) {
                 onSnapshotRead?.invoke()

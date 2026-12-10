@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dtyan.fitdiary.data.repo.DailyStrengthDelivery
 import com.dtyan.fitdiary.export.PlanBundlePreview
 import com.dtyan.fitdiary.export.PlanDay
 import com.dtyan.fitdiary.domain.ExerciseGuides
@@ -60,6 +61,7 @@ internal fun PlanContents(
     var swapForToday by rememberSaveable(plan.key) { mutableStateOf(false) }
     val todayNumber = LocalDate.now().dayOfWeek.value
     val today = plan.week.first { it.dayOfWeek == todayNumber }
+    val daily = DailyStrengthDelivery.isDaily(plan)
     val swap = onSwapDays.takeUnless { preview }
     val shift = onShiftWeek.takeUnless { preview }
     val colors = sectionColors()
@@ -73,7 +75,7 @@ internal fun PlanContents(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (!preview) {
+        if (!preview && !daily) {
             FitCard(shape = MaterialTheme.shapes.medium, color = colors.container, contentColor = colors.onContainer,
                 contentPadding = PaddingValues(12.dp), spacing = 2.dp) {
                 Text("Сегодня · ${WEEKDAYS[today.dayOfWeek - 1]}", style = MaterialTheme.typography.titleSmall)
@@ -98,7 +100,7 @@ internal fun PlanContents(
             }
             if (preview) {
                 plan.templates.forEachIndexed { index, template ->
-                    Text("Занятие ${index + 1} · ${template.name}", style = MaterialTheme.typography.titleMedium)
+                    Text("Занятие ${index + 1} · ${DailyStrengthDelivery.displayTitle(template.name)}", style = MaterialTheme.typography.titleMedium)
                     template.exercises.forEach { exercise ->
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             ExerciseGuideThumb(ExerciseGuides.resolve(exercise.name, exercise.equipment), displayName = exercise.name)
@@ -122,7 +124,7 @@ internal fun PlanContents(
                     activity.weeklyScheduleNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
-            plan.week.forEach { day ->
+            if (!daily) plan.week.forEach { day ->
                 val isToday = day.dayOfWeek == todayNumber
                 val name = WEEKDAYS[day.dayOfWeek - 1]
                 FitCard(

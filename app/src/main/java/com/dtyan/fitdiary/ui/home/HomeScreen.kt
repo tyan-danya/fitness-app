@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.domain.WorkoutKind
+import com.dtyan.fitdiary.data.repo.DailyStrengthDelivery
 import com.dtyan.fitdiary.data.repo.RollingWorkoutRepository
 import com.dtyan.fitdiary.ui.common.ActionTile
 import com.dtyan.fitdiary.ui.common.EmptyState
@@ -124,13 +125,17 @@ fun HomeScreen(
         ) {
             item("hero") {
                 val current = activeWorkout
+                if (current == null && upcoming?.isEmpty() == true) {
+                    WaitingForDailyPlan()
+                    return@item
+                }
                 val visit = upcoming?.firstOrNull()
                 val next = if (current == null) visit?.items?.firstOrNull()?.exercise
                     else activePlan.firstOrNull { it.completedAt == null && it.skippedAt == null }?.exercise
                 val title = when {
                     current?.kind == WorkoutKind.MORNING -> "Утреннее занятие"
-                    current != null -> if (visit != null && RollingWorkoutRepository.isQueued(current)) visit.title else "Тренировка идёт"
-                    visit != null -> visit.title
+                    current != null -> if (visit != null && RollingWorkoutRepository.isQueued(current)) DailyStrengthDelivery.displayTitle(visit.title) else "Тренировка идёт"
+                    visit != null -> DailyStrengthDelivery.displayTitle(visit.title)
                     else -> "Силовая тренировка"
                 }
                 val detail = when {
@@ -150,7 +155,8 @@ fun HomeScreen(
             item("gym_actions") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FitButton(if (activeWorkout == null) "Тренироваться вместе" else "Добавить участников",
-                        ::chooseParticipants, kind = FitButtonKind.Outlined, icon = Icons.Rounded.Groups, compact = true, enabled = !starting)
+                        ::chooseParticipants, kind = FitButtonKind.Outlined, icon = Icons.Rounded.Groups, compact = true,
+                        enabled = !starting && (activeWorkout != null || !upcoming?.firstOrNull()?.items.isNullOrEmpty()))
                     if (activeWorkout == null) {
                         FitButton("Утреннее занятие", { vm.startMorningWorkout(onOpenWorkout) }, kind = FitButtonKind.Outlined,
                             icon = Icons.Rounded.WbTwilight, compact = true, enabled = !starting)

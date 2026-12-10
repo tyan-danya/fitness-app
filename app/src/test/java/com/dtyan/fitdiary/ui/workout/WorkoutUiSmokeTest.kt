@@ -34,6 +34,11 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -132,12 +137,12 @@ class WorkoutUiSmokeTest {
         compose.onNodeWithTag("tab-plan").assertExists()
     }
 
-    @Test fun planShowsThreeVisitsAndTargets_andHomeStartsOnlyOwnerInOneTap() {
+    @Test fun planShowsTwoStarterVisitsAndTargets_andHomeStartsOnlyOwnerInOneTap() {
         val visits = runBlocking(Dispatchers.IO) {
             container.templateRepository.create("Старый личный шаблон", listOf(TemplatePlanItem(exerciseId, 3, 8)), athleteId = 1)
             container.rollingWorkouts.observeUpcoming(1).first()
         }
-        assertThat(visits).hasSize(3)
+        assertThat(visits).hasSize(2)
         val first = visits.first()
         render { AppRoot() }
         waitForText(first.title)
@@ -171,7 +176,16 @@ class WorkoutUiSmokeTest {
     @Test fun fullPlanFileShowsRecipientBeforeApplying_andAnotherFileCanFollowAnError() {
         val context = ApplicationProvider.getApplicationContext<FitDiaryApp>()
         val template = File(context.cacheDir, "template.json").apply { writeText("""{"format":"fitdiary-template/1"}""") }
-        val plan = File(context.cacheDir, "plan.json").apply { writeText(examplePlan().toString()) }
+        val sessionId = "4ed061c9-f331-4532-a3b7-15e72ddd84bb"
+        val example = examplePlan()
+        val rawVisit = example.getValue("templates").jsonArray.single().jsonObject
+        val daily = JsonObject(example + mapOf(
+            "key" to JsonPrimitive("daily-queue-20261210"),
+            "strengthMode" to JsonPrimitive("sequence"),
+            "activities" to JsonArray(emptyList()),
+            "templates" to JsonArray(listOf(JsonObject(rawVisit + ("name" to JsonPrimitive("$sessionId | Пример силовой"))))),
+        ))
+        val plan = File(context.cacheDir, "plan.json").apply { writeText(daily.toString()) }
         var selectedFile = template
         val picker = object : ActivityResultRegistryOwner {
             override val activityResultRegistry = object : ActivityResultRegistry() {
@@ -191,14 +205,49 @@ class WorkoutUiSmokeTest {
         selectedFile = plan
         compose.onNodeWithText("Выбрать файл").performClick()
         waitForText("Пример недели")
+        compose.onNodeWithText("1. Пример силовой").assertExists()
+        compose.onAllNodesWithText(sessionId, substring = true).assertCountEquals(0)
         runBlocking(Dispatchers.IO) { assertThat(container.database.activityDao().getPlans(1)).isEmpty() }
         compose.onNodeWithText("Применить план").performClick()
         waitForText("План применён для профиля «Даня».")
         compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithTag("queue-list").performScrollToNode(hasText("Комментарий к плану"))
+        compose.onNodeWithText("Комментарий к плану").performClick()
+        waitForText("Индивидуальные ориентиры можно изменить.")
+        compose.onNodeWithTag("tab-home").performClick()
+        waitForText("Пример силовой")
+        compose.onAllNodesWithText(sessionId, substring = true).assertCountEquals(0)
         runBlocking(Dispatchers.IO) {
             assertThat(container.rollingWorkouts.observeUpcoming(1).first().first().title).isEqualTo("Пример силовой")
             assertThat(container.database.activityDao().getPlans(friendId)).isEmpty()
         }
+    }
+
+    @Test fun exhaustedQueueWaitsForDailyDeliveryAndStillResumesAnExistingMorning() {
+        runBlocking(Dispatchers.IO) {
+            repeat(2) {
+                val session = container.rollingWorkouts.start(listOf(1L)).single()
+                val exercise = container.workoutRepository.observePlan(session.id).first().first().exerciseId
+                container.workoutRepository.addSet(session.id, exercise, 20.0, 8)
+                container.workoutRepository.finishWorkout(session.id)
+            }
+        }
+        render { AppRoot() }
+        waitForText("Ждём ежедневный план")
+        compose.onNodeWithText("Начать").assertDoesNotExist()
+        compose.onNodeWithText("Подключить аккаунт").assertExists()
+        compose.onNodeWithTag("tab-plan").performClick()
+        waitForText("Ждём ежедневный план")
+        compose.onAllNodesWithTag("queue-visit-0").assertCountEquals(0)
+        runBlocking(Dispatchers.IO) {
+            assertThat(container.database.workoutDao().getActiveOnce(1)).isNull()
+            container.workoutRepository.startWorkout(athleteId = 1, kind = com.dtyan.fitdiary.domain.WorkoutKind.MORNING)
+        }
+        waitForText("Продолжить текущее занятие")
+        compose.onNodeWithTag("tab-home").performClick()
+        waitForText("Продолжить")
+        compose.onNodeWithText("Продолжить").performClick()
+        waitForText("Завершить занятие")
     }
 
     @Test fun resumedLegacyGroup_recordsActualResult_andAdvancesOnlyCurrentParticipant() {

@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dtyan.fitdiary.appContainer
+import com.dtyan.fitdiary.data.repo.DailyStrengthDelivery
 import com.dtyan.fitdiary.data.repo.PlanBundleRepository
 import com.dtyan.fitdiary.export.PlanBundleExchange
 import com.dtyan.fitdiary.export.PlanBundlePreview
@@ -86,7 +87,7 @@ internal fun PlanFileDialog(owner: Long, onDismiss: () -> Unit) {
                         Text(plan.overview, style = MaterialTheme.typography.bodyMedium)
                         if (plan.templates.isNotEmpty()) {
                             Text("Порядок силовых занятий", style = MaterialTheme.typography.titleSmall)
-                            plan.templates.forEachIndexed { index, visit -> Text("${index + 1}. ${visit.name}") }
+                            plan.templates.forEachIndexed { index, visit -> Text("${index + 1}. ${DailyStrengthDelivery.displayTitle(visit.name)}") }
                         }
                         if (plan.activities.isNotEmpty()) {
                             Text("Домашние занятия", style = MaterialTheme.typography.titleSmall)
@@ -114,7 +115,11 @@ internal fun PlanFileDialog(owner: Long, onDismiss: () -> Unit) {
                     scope.launch {
                         try {
                             val added = withContext(Dispatchers.IO) { repo.applyToQueue(plan, owner) }
-                            outcome = if (added) "План применён для профиля «$profileName»." else "Этот файл уже загружен в профиль «$profileName»."
+                            outcome = when {
+                                added -> "План применён для профиля «$profileName»."
+                                DailyStrengthDelivery.isDaily(plan) -> "В профиле «$profileName» уже есть эта или более новая редакция плана."
+                                else -> "Этот файл уже загружен в профиль «$profileName»."
+                            }
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (e: Exception) { error = e.message ?: "Не удалось применить план" }
                         finally { applying = false }

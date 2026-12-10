@@ -19,11 +19,19 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dtyan.fitdiary.appContainer
 import com.dtyan.fitdiary.data.db.Exercise
 import com.dtyan.fitdiary.data.db.WorkoutPlanEntry
+import com.dtyan.fitdiary.data.repo.DailyStrengthDelivery
 import com.dtyan.fitdiary.data.repo.RollingWorkoutRepository
 import com.dtyan.fitdiary.domain.ExerciseGuides
 import com.dtyan.fitdiary.ui.common.*
+import com.dtyan.fitdiary.ui.sync.DiarySyncDialog
+import com.dtyan.fitdiary.ui.sync.PlanCheckStatus
 import com.dtyan.fitdiary.ui.sync.AccountPlansBanner
+import com.dtyan.fitdiary.ui.sync.AccountPlansDialog
 import com.dtyan.fitdiary.ui.workout.UnavailableEquipmentSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 
 internal const val NO_EXERCISES = "Для этой тренировки нет доступных упражнений. Проверьте исключённые тренажёры и отметки «Не нравится»."
 
@@ -50,6 +58,10 @@ internal fun activePlanEntries(workoutId: Long?): List<WorkoutPlanEntry> {
 fun QueuePlanScreen(onOpenWorkout: (Long) -> Unit) = FitSectionScope(FitSection.WORKOUT) {
     val container = LocalContext.current.appContainer
     val owner by container.profiles.activeId.collectAsStateWithLifecycle()
+    val latestDailyPlan by remember(container, owner) {
+        container.database.activityDao().observePlans(owner).map { DailyStrengthDelivery.latest(it) }
+            .distinctUntilChanged().flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(null)
     var importFile by rememberSaveable(owner) { mutableStateOf(false) }
     val vm = homeViewModel()
     val visits by vm.upcoming.collectAsStateWithLifecycle()
@@ -69,10 +81,30 @@ fun QueuePlanScreen(onOpenWorkout: (Long) -> Unit) = FitSectionScope(FitSection.
         ) {
             item {
                 Text("Очередь тренировок", style = MaterialTheme.typography.titleLarge)
-                Text("Завершите силовую хотя бы с одним записанным подходом, чтобы перейти к следующей. После перерыва очередь продолжится с того же места.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val count = visits?.size ?: 0
+                if (count > 0) {
+                    val stock = if (activeQueued == null) "В запасе · $count" else "Сейчас в работе · 1. Следом · ${count - 1}"
+                    Text("$stock. Занятия доступны офлайн. Завершите силовую хотя бы с одним записанным подходом, чтобы перейти к следующей.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            if (visits.isNullOrEmpty()) item { Text(if (visits == null) "Загружаем упражнения…" else NO_EXERCISES) }
+            if (visits == null) item { Text("Загружаем упражнения…") }
+            if (visits?.isEmpty() == true) item { WaitingForDailyPlan(showPlanHistory = true) }
+            latestDailyPlan?.let { daily -> item("daily-plan-overview") {
+                var expanded by rememberSaveable(daily.key) { mutableStateOf(false) }
+                FitCard {
+                    FitButton(if (expanded) "Свернуть комментарий" else "Комментарий к плану", { expanded = !expanded },
+                        icon = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, kind = FitButtonKind.Plain)
+                    if (expanded) {
+                        Text(daily.name, style = MaterialTheme.typography.titleMedium)
+                        Text(daily.overview, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            } }
+            val otherWorkout = active?.takeUnless { RollingWorkoutRepository.isQueued(it) }
+            if (otherWorkout != null) item {
+                FitButton("Продолжить текущее занятие", { onOpenWorkout(otherWorkout.id) }, Modifier.fillMaxWidth())
+            }
             itemsIndexed(visits.orEmpty()) { index, visit ->
                 val current = activeQueued != null && index == 0
                 val first = if (current) activePlan.firstOrNull { it.completedAt == null && it.skippedAt == null }?.exercise
@@ -84,7 +116,7 @@ fun QueuePlanScreen(onOpenWorkout: (Long) -> Unit) = FitSectionScope(FitSection.
                         index == 0 -> "Следующая тренировка"
                         else -> "Тренировка ${index + 1} в очереди"
                     }, style = MaterialTheme.typography.labelLarge, color = sectionColors().accent)
-                    Text(visit.title, style = MaterialTheme.typography.titleLarge)
+                    Text(DailyStrengthDelivery.displayTitle(visit.title), style = MaterialTheme.typography.titleLarge)
                     if (first != null && !expanded) {
                         Text("Следующее упражнение · ${first.name}", style = MaterialTheme.typography.bodyMedium)
                     }
@@ -111,7 +143,7 @@ fun QueuePlanScreen(onOpenWorkout: (Long) -> Unit) = FitSectionScope(FitSection.
             }
             if (error != null) item { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) }
             item { UnavailableEquipmentSettings() }
-            item { AccountPlansBanner() }
+            if (visits?.isEmpty() != true) item { AccountPlansBanner() }
             item { FitButton("План из файла", { importFile = true }, kind = FitButtonKind.Plain) }
         }
     }
@@ -140,4 +172,24 @@ private fun QueueExerciseRow(
             if (!note.isNullOrBlank()) Text(note, style = MaterialTheme.typography.bodySmall)
         }
     }
+}
+
+@Composable
+internal fun WaitingForDailyPlan(showPlanHistory: Boolean = false) {
+    val sync = LocalContext.current.appContainer.diarySync
+    val status by sync.store.status.collectAsStateWithLifecycle()
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var history by rememberSaveable { mutableStateOf(false) }
+    FitCard {
+        Text("Ждём ежедневный план", style = MaterialTheme.typography.titleLarge)
+        Text(if (status.signedIn) "Готовые силовые закончились. Новые занятия появятся здесь после получения следующего плана."
+            else "Готовые силовые закончились. Подключите аккаунт, чтобы получать новые занятия для этого профиля.",
+            style = MaterialTheme.typography.bodyMedium)
+        if (status.signedIn) {
+            PlanCheckStatus(sync, status, onOpenSync = { settings = true })
+            if (showPlanHistory) FitButton("Полученные планы", { history = true }, kind = FitButtonKind.Plain)
+        } else FitButton("Подключить аккаунт", { settings = true }, kind = FitButtonKind.Outlined)
+    }
+    if (settings) DiarySyncDialog(sync, onDismiss = { settings = false })
+    else if (history) AccountPlansDialog(sync, onOpenSync = { settings = true }, onDismiss = { history = false })
 }

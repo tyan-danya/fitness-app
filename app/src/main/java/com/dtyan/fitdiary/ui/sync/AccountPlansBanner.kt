@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dtyan.fitdiary.appContainer
+import com.dtyan.fitdiary.data.repo.DailyStrengthDelivery
 import com.dtyan.fitdiary.data.sync.DiarySync
 import com.dtyan.fitdiary.data.sync.PlanRead
 import com.dtyan.fitdiary.data.sync.SyncLink
@@ -77,7 +78,7 @@ fun AccountPlansBanner(modifier: Modifier = Modifier, hideWhenSignedOut: Boolean
     val newCount = remember(deliveries, owner, stored) {
         val saved = stored.mapTo(hashSetOf()) { it.planKey }
         deliveries.cards.mapNotNull { it.delivery }
-            .filter { it.athleteId == owner && it.diaryId == container.settings.diaryId && it.plan.key !in saved }
+            .filter { it.athleteId == owner && it.diaryId == container.settings.diaryId && it.plan.key !in saved && !DailyStrengthDelivery.isDaily(it.plan) }
             .distinctBy { it.plan.key }.size
     }
     val stage = inboxStage(status, link)
@@ -124,7 +125,7 @@ internal fun PlanCheckStatus(sync: DiarySync, status: SyncStatus, onOpenSync: ((
                 TextButton(onClick = { sync.checkPlans(force = true) }) {
                     Text(if (stage == InboxStage.ERROR) "Повторить проверку" else "Проверить сейчас")
                 }
-            } else if (onOpenSync != null && (stage == InboxStage.PAUSED || stage == InboxStage.WAIT_WIFI)) {
+            } else if (onOpenSync != null && (stage == InboxStage.PAUSED || stage == InboxStage.WAIT_WIFI || stage == InboxStage.OFFLINE)) {
                 TextButton(onClick = onOpenSync) { Text("Настройки синхронизации") }
             }
         }

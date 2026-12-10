@@ -25,6 +25,16 @@ DEVICE = "11111111-2222-4333-8444-555555555555"
 DIARY = "22222222-2222-4333-8444-555555555555"
 
 
+def daily_plan(key="daily-queue-20261210"):
+    prescription = "aaaaaaaa-2222-4333-8444-555555555555"
+    return {"format": "fitdiary-plan/1", "key": key, "strengthMode": "sequence",
+            "name": "Силовые занятия", "overview": "Порядок посещений.", "activities": [],
+            "week": [{"dayOfWeek": day, "morning": "Свободно", "strength": "По очереди", "home": "Свободно"}
+                     for day in range(1, 8)],
+            "templates": [{"name": prescription + " | Ноги", "exercises": [
+                {"name": "Жим ногами", "muscleGroup": "Ноги", "equipment": "Тренажёр", "targetSets": 2, "targetReps": 10}]}]}
+
+
 class FakeVault:
     def __init__(self):
         self.values = {}
@@ -234,6 +244,61 @@ class ClientTests(unittest.TestCase):
         with contextlib.redirect_stderr(errors):
             self.assertEqual(client.main(["--key", TOKEN], vault=self.vault), 1)
         self.assertNotIn(TOKEN, errors.getvalue())
+
+    def test_queue_status_paginates_and_returns_only_the_highest_valid_addressed_revision(self):
+        def report(key, diary=DIARY, athlete=2, device=DEVICE):
+            body = {"format": "fitdiary-plan-delivery/1", "diaryId": diary, "athleteId": athlete, "plan": daily_plan(key)}
+            return {"id": str(uuid.uuid4()), "deviceId": device, "status": "ready", "body": json.dumps(body), "isStale": True}
+        selected = report("daily-queue-20261210-010")
+        first = [report("daily-queue-20261211", diary=DEVICE), report("daily-queue-20261211", athlete=3),
+                 report("daily-queue-20261211", device=DIARY), report("daily-queue-20261320"),
+                 {**selected, "body": "Обычный приватный отчёт."}, report("daily-queue-20261210-009")]
+        second = [selected, report("daily-queue-20261210-010"), report("daily-queue-20261210")]
+        start = f"{client.DEFAULT_URL}/reports?deviceId={DEVICE}&limit=10"
+        cursor = first[-1]["id"]
+        def handle(request):
+            self.assertEqual(request.get_method(), "GET")
+            self.assertIn(request.full_url, (start, start + "&before=" + cursor))
+            page = {"reports": first, "nextCursor": cursor} if request.full_url == start else {"reports": second, "nextCursor": None}
+            return Response(json.dumps(page).encode(), request.full_url)
+        opener = FakeOpener(handle)
+        http = client.HttpClient(client.DEFAULT_URL, TOKEN, opener)
+        self.assertEqual(client.queue_status(http, DEVICE, DIARY, 2),
+                         {"id": selected["id"], "plan": json.loads(selected["body"])["plan"]})
+        self.assertEqual(client.queue_status(http, DEVICE, DIARY, 5), {"id": None, "plan": None})
+        self.assertEqual(len(opener.requests), 4)
+
+    def test_daily_publish_rejects_invalid_revision_ids_and_rows_before_any_request(self):
+        valid = daily_plan()
+        client.validate_daily_queue(valid)
+        visit = valid["templates"][0]
+        name = visit["name"]
+        row = visit["exercises"][0]
+        def visits(*values):
+            return {"templates": list(values)}
+        invalid = [
+            {"key": "daily-queue-20260230"}, {"key": "daily-queue-20261210-1"}, {"strengthMode": "weekly"},
+            {"activities": [{"name": "Другое"}]}, visits(), visits(*[visit] * 4), visits(visit, {**visit, "name": name + " Б"}),
+            visits({**visit, "name": name.upper()}), visits({**visit, "name": name + "🐟" * 24}),
+            visits({**visit, "name": "00000000-0000-0000-0000-000000000000 | Тест"}),
+            visits({**visit, "name": name.replace(" | ", "|")}), visits({**visit, "exercises": []}),
+            visits({**visit, "exercises": [row, {**row, "name": " ЖИМ  НОГАМИ "}]}),
+            visits({**visit, "exercises": [{**row, "targetSets": True}]}),
+            visits({**visit, "exercises": [{**row, "targetReps": 1000}]}),
+            visits({**visit, "exercises": [{**row, "note": "а" * 501}]}),
+            visits({**visit, "exercises": [{**row, "weight": 5}]}),
+            {"week": [valid["week"][0]] * 7},
+        ]
+        args = argparse.Namespace(device=DEVICE, snapshot_sha="a" * 64, id=str(uuid.uuid4()),
+                                  plan_file=self.root / "daily.json", athlete_id=2)
+        opener = FakeOpener(lambda _: self.fail("Invalid daily plan reached the network"))
+        http = client.HttpClient(client.DEFAULT_URL, TOKEN, opener)
+        for bad in invalid:
+            with self.subTest(bad=bad):
+                args.plan_file.write_text(json.dumps({**valid, **bad}), encoding="utf-8")
+                with self.assertRaises(client.ClientError):
+                    client.publish_plan(http, args)
+        self.assertFalse(opener.requests)
 
     def test_cli_me_only_outputs_selected_metadata_never_unexpected_server_secret(self):
         config = self.root / "config.json"

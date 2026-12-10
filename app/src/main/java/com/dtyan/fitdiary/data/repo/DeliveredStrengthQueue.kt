@@ -9,13 +9,25 @@ import com.dtyan.fitdiary.domain.RollingVisit
 import com.dtyan.fitdiary.export.PlanBundleExchange
 import com.dtyan.fitdiary.export.PlanBundlePreview
 
-/** Only packages explicitly applied as a sequence can supersede the built-in rotation. */
+/** A finite list of prescriptions for this profile. */
 internal class DeliveredStrengthQueue(private val plan: PlanBundlePreview) {
     val key: String get() = plan.key
 
+    val isDaily = DailyStrengthDelivery.isDaily(plan)
+    val size get() = plan.templates.size
+
+    fun pendingVisits(catalog: List<Exercise>, favoriteIds: Set<Long>, dislikedIds: Set<Long>,
+                      usedIds: List<Long>, consumedKeys: Set<String>): List<Pair<String, RollingVisit>> {
+        require(isDaily)
+        return plan.templates.mapIndexedNotNull { index, session ->
+            val id = requireNotNull(DailyStrengthDelivery.sessionId(session.name))
+            if (id in consumedKeys) null else id to visit(index, catalog, favoriteIds, dislikedIds, usedIds)
+        }
+    }
+
     fun visit(index: Int, catalog: List<Exercise>, favoriteIds: Set<Long>, dislikedIds: Set<Long>,
               usedIds: List<Long>): RollingVisit {
-        val session = plan.templates[index % plan.templates.size]
+        val session = plan.templates[index]
         val active = catalog.filterNot { it.isArchived }
         val byName = active.groupBy { TemplateRepository.identity(it.name, it.muscleGroup, it.equipment) }
         val movements = RollingStrengthPlan.availableMovements(catalog, favoriteIds, dislikedIds, usedIds)
@@ -40,11 +52,12 @@ internal class DeliveredStrengthQueue(private val plan: PlanBundlePreview) {
             RollingExercise(exercise, entry.targetSets, entry.targetReps,
                 if (match != null) entry.note else "Замена для «${entry.name}».")
         }
-        return RollingVisit(session.name, rows)
+        return RollingVisit(if (isDaily) DailyStrengthDelivery.displayTitle(session.name) else session.name, rows)
     }
 
     companion object {
         fun from(plans: List<ActivityPlan>): DeliveredStrengthQueue? {
+            DailyStrengthDelivery.latest(plans)?.let { return DeliveredStrengthQueue(it) }
             for (row in plans) {
                 val plan = runCatching { PlanBundleExchange.parse(row.documentJson) }.getOrNull() ?: continue
                 if (plan.sequentialStrength) return DeliveredStrengthQueue(plan)

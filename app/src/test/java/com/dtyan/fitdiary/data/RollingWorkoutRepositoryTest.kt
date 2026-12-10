@@ -191,7 +191,7 @@ class RollingWorkoutRepositoryTest {
         workouts.finishWorkout(authored.id)
         assertThat(next().first().title).isEqualTo("Посещение Б")
         db.activityDao().deletePlan(programId, 1)
-        assertThat(next().first().title).isEqualTo(initial[2].title)
+        assertThat(next()).isEmpty()
     }
 
     @Test fun backupRoundTripRestoresBothCompletedAndActiveVisitAndTheirPlans() = runTest {
@@ -212,9 +212,75 @@ class RollingWorkoutRepositoryTest {
             assertThat(restored.observeUpcoming(1).first()).isEqualTo(planned)
             record(second)
             workouts.finishWorkout(second.id)
-            assertThat(next().first().title).isEqualTo(planned[1].title)
+            assertThat(next()).isEmpty()
         } finally {
             file.delete()
         }
+    }
+
+    private suspend fun deliver(day: String, visits: List<Pair<String, String>>, exerciseNames: List<String> = emptyList()) {
+        val fixture = examplePlan()
+        val template = fixture.getValue("templates").jsonArray.single().jsonObject
+        val entry = template.getValue("exercises").jsonArray.single().jsonObject
+        val key = "daily-queue-$day"
+        val sessions = visits.mapIndexed { index, (id, title) ->
+            val exercise = JsonObject(entry + ("name" to JsonPrimitive(exerciseNames.getOrElse(index) { "Жим" })))
+            JsonObject(template + mapOf("name" to JsonPrimitive("$id | $title"), "exercises" to JsonArray(listOf(exercise))))
+        }
+        val document = JsonObject(fixture + mapOf("key" to JsonPrimitive(key), "strengthMode" to JsonPrimitive("sequence"),
+            "activities" to JsonArray(emptyList()), "templates" to JsonArray(sessions)))
+        db.activityDao().insertPlan(ActivityPlan(athleteId = 1, planKey = key,
+            name = "Пример недели", documentJson = document.toString()))
+    }
+
+    @Test fun unavailableVisitStaysPendingWhileAnotherCanBeStartedAndCompleted() = runTest {
+        val hidden = Exercise(name = "Недоступное тестовое упражнение", muscleGroup = "Грудь", equipment = "Штанга", isArchived = true)
+        val hiddenId = db.exerciseDao().insert(hidden)
+        db.exerciseDao().insert(Exercise(name = "Жим", muscleGroup = "Грудь", equipment = "Штанга"))
+        deliver("20261210", listOf("a0000000-0000-4000-8000-000000000001" to "Первое",
+            "a0000000-0000-4000-8000-000000000002" to "Второе"), exerciseNames = listOf(hidden.name, "Жим"))
+        assertThat(next().map { it.title }).containsExactly("Второе", "Первое").inOrder()
+        val possible = rolling.start(listOf(1)).single()
+        record(possible)
+        workouts.finishWorkout(possible.id)
+        assertThat(next().single().items).isEmpty()
+        assertThat(runCatching { rolling.start(listOf(1)) }.isFailure).isTrue()
+        assertThat(db.workoutDao().getActiveOnce(1)).isNull()
+        db.exerciseDao().update(hidden.copy(id = hiddenId, isArchived = false))
+        assertThat(next().single().items.single().exercise.id).isEqualTo(hiddenId)
+    }
+
+    @Test fun dailyRefreshKeepsActiveSnapshotAndNeverReplaysPrescriptionsAfterCompletion() = runTest {
+        val ids = (1..4).map { "a0000000-0000-4000-8000-${it.toString().padStart(12, '0')}" }
+        db.exerciseDao().insert(Exercise(name = "Жим", muscleGroup = "Грудь", equipment = "Штанга"))
+        val original = ids.take(3).zip(listOf("Первое", "Второе", "Третье"))
+        deliver("20261210", original)
+        assertThat(next().map { it.title }).containsExactly("Первое", "Второе", "Третье").inOrder()
+        val canceled = rolling.start(listOf(1)).single()
+        record(canceled)
+        workouts.cancelWorkout(canceled.id)
+        assertThat(next().map { it.title }).hasSize(3)
+        val first = rolling.start(listOf(1)).single()
+        record(first)
+        workouts.finishWorkout(first.id)
+        val second = rolling.start(listOf(1)).single()
+        val secondPlan = db.workoutDao().getPlanOnce(second.id)
+        val revised = listOf(ids[0] to "Первое повторно", ids[1] to "Второе обновлено", ids[3] to "Новое")
+        deliver("20261211", revised)
+        assertThat(next().map { it.title }).containsExactly("Второе", "Новое").inOrder()
+        assertThat(rolling.start(listOf(1)).single().id).isEqualTo(second.id)
+        assertThat(db.workoutDao().getPlanOnce(second.id)).isEqualTo(secondPlan)
+        record(second)
+        workouts.finishWorkout(second.id)
+        assertThat(next().map { it.title }).containsExactly("Новое")
+        val last = rolling.start(listOf(1)).single()
+        record(last)
+        workouts.finishWorkout(last.id)
+        assertThat(next()).isEmpty()
+        assertThat(runCatching { rolling.start(listOf(1)) }.exceptionOrNull()).isInstanceOf(IllegalArgumentException::class.java)
+        assertThat(db.workoutDao().getActiveOnce(1)).isNull()
+        // Deleting a completed diary row makes exactly that still-offered prescription available again.
+        workouts.deleteWorkout(first.id)
+        assertThat(next().map { it.title }).containsExactly("Первое повторно")
     }
 }

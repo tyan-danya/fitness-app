@@ -11,7 +11,7 @@ data class RollingExercise(
     val note: String?,
 )
 
-/** A repeating nine-visit block. Only completed visits determine the position in the block. */
+/** A new profile can complete these two starter workouts offline. */
 object RollingStrengthPlan {
     private val horizontalPress = listOf("machine_chest_press", "dumbbell_bench_press", "barbell_bench_press")
     private val back = listOf("lat_pulldown", "seated_cable_row", "pullup")
@@ -21,7 +21,6 @@ object RollingStrengthPlan {
     private val shoulders = listOf("lateral_raise", "machine_lateral_raise", "reverse_pec_fly")
     private val shoulderPress = listOf("seated_dumbbell_press", "standing_barbell_press")
     private val curls = listOf("machine_biceps_curl", "dumbbell_curl", "hammer_curl", "barbell_curl")
-    private val triceps = listOf("triceps_pushdown", "machine_triceps_extension", "seated_dip_press")
     private val alternatives = buildMap {
         listOf(horizontalPress, back, quads, posterior, calves, shoulders, shoulderPress, curls).forEach { group ->
             group.forEach { key -> put(key, group - key) }
@@ -39,6 +38,26 @@ object RollingStrengthPlan {
     fun alternativeKeys(movementKey: String): List<String> = alternatives[movementKey].orEmpty()
 
     private data class Slot(val key: String, val sets: Int = 2, val reps: Int = 10)
+    private data class StarterVisit(val title: String, val slots: List<Slot>)
+
+    private val starterVisits = listOf(
+        StarterVisit("Грудь и ноги", listOf(
+            Slot("machine_chest_press", 3, 8),
+            Slot("leg_press"),
+            Slot("seated_cable_row"),
+            Slot("seated_leg_curl"),
+            Slot("triceps_pushdown"),
+        )),
+        StarterVisit("Спина и руки", listOf(
+            Slot("lat_pulldown", 3, 8),
+            Slot("leg_extension"),
+            Slot("seated_dumbbell_press"),
+            Slot("machine_biceps_curl"),
+            Slot("seated_dip_press"),
+        )),
+    )
+
+    val size: Int get() = starterVisits.size
 
     fun visit(
         index: Int,
@@ -46,35 +65,11 @@ object RollingStrengthPlan {
         favoriteIds: Set<Long> = emptySet(),
         dislikedIds: Set<Long> = emptySet(),
         usedIds: List<Long> = emptyList(),
-    ): RollingVisit {
-        require(index >= 0)
-        val day = index % 3
-        val round = index / 3 % 3
-        val title = listOf("Грудь и ноги", "Спина и руки", "Ноги и плечи")[day]
-        val slots = when (day) {
-            0 -> listOf(
-                Slot("machine_chest_press", 3, 8),
-                Slot(listOf("leg_press", "leg_extension", "leg_press")[round]),
-                Slot(listOf("seated_cable_row", "lat_pulldown", "seated_cable_row")[round]),
-                Slot(posterior[round]),
-            )
-            1 -> listOf(
-                Slot("lat_pulldown", 3, 8),
-                Slot(listOf("lying_leg_curl", "glute_bridge", "seated_leg_curl")[round]),
-                Slot(listOf("dumbbell_bench_press", "machine_chest_press", "barbell_bench_press")[round]),
-                Slot(curls[round]),
-            )
-            else -> listOf(
-                Slot("leg_press", 3, 8),
-                Slot("seated_dumbbell_press", 2, 8),
-                Slot(listOf("seated_cable_row", "lat_pulldown", "seated_cable_row")[round]),
-                Slot(listOf("machine_calf_raise", "machine_lateral_raise", "reverse_pec_fly")[round], 2, 12),
-            )
-        } + Slot(triceps[(day + round) % triceps.size])
-
+    ): RollingVisit? {
+        val starter = starterVisits.getOrNull(index) ?: return null
         val available = availableMovements(catalog, favoriteIds, dislikedIds, usedIds)
         val selected = mutableSetOf<String>()
-        val choices = slots.mapNotNull { slot ->
+        val choices = starter.slots.mapNotNull { slot ->
             val candidates = (listOf(slot.key) + alternativeKeys(slot.key)).filter { it in available && it !in selected }
             val key = candidates.firstOrNull { it == slot.key }
                 ?: candidates.firstOrNull { available.getValue(it).id in favoriteIds }
@@ -102,7 +97,7 @@ object RollingStrengthPlan {
             val reps = if (key == "dips" || key == "pullup") 6 else slot.reps
             RollingExercise(available.getValue(key), slot.sets, reps, note)
         }
-        return RollingVisit(title, items)
+        return RollingVisit(starter.title, items)
     }
 
     /** Aliases and imported copies share a movement. Keep the athlete's own logged ID when possible. */

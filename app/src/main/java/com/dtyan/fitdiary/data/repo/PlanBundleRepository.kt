@@ -55,7 +55,16 @@ class PlanBundleRepository(
         return database.withTransaction {
             database.workoutDao().ensureDefaultAthlete()
             require(database.workoutDao().availableAthlete(athleteId) == 1) { "Профиль не найден или скрыт" }
-            database.activityDao().getPlanByKey(plan.key, athleteId)?.let { previous ->
+            val dao = database.activityDao()
+            val daily = plan.key.startsWith(DailyStrengthDelivery.PREFIX)
+            val previousDaily = if (daily) dao.getPlans(athleteId).filter { DailyStrengthDelivery.readStored(it) != null } else emptyList()
+            if (daily) {
+                require(DailyStrengthDelivery.isDaily(plan)) { "Неверный формат ежедневного плана" }
+                if (previousDaily.any { it.planKey > plan.key }) {
+                    return@withTransaction false
+                }
+            }
+            dao.getPlanByKey(plan.key, athleteId)?.let { previous ->
                 require(Json.parseToJsonElement(previous.documentJson) == Json.parseToJsonElement(plan.documentJson)) {
                     "План с таким ключом уже загружен. Для новой редакции нужен другой ключ."
                 }
@@ -79,7 +88,8 @@ class PlanBundleRepository(
             }
             if (plan.sequentialStrength) registerQueueExercises(plan)
             else plan.templates.asReversed().forEach { templates.importTemplate(it.name, it.exercises, athleteId) }
-            database.activityDao().insertPlan(ActivityPlan(
+            previousDaily.forEach { dao.deletePlan(it.id, athleteId) }
+            dao.insertPlan(ActivityPlan(
                 athleteId = athleteId, planKey = plan.key, name = plan.name, documentJson = plan.documentJson,
             ))
             true

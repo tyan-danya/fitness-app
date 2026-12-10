@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from ctypes import wintypes
+from datetime import date
 import getpass
 import hashlib
 import json
@@ -28,6 +29,7 @@ DEFAULT_CONFIG = Path.home() / ".codex" / "fitdiary-sync.json"
 MAX_JSON = 4 * 1024 * 1024
 SHA = re.compile(r"[a-f0-9]{64}\Z")
 KEY = re.compile(r"fd_analyst_[A-Za-z0-9_-]{32,128}\Z")
+DAILY_KEY = re.compile(r"daily-queue-([0-9]{8})(?:-[0-9]{3})?\Z")
 
 
 class ClientError(Exception):
@@ -307,6 +309,128 @@ def publish(client: HttpClient, args) -> dict:
     return send_report(client, args, args.title, body)
 
 
+def validate_daily_queue(plan: dict) -> None:
+    """Match the portable Android plan format plus the finite daily prescription rules."""
+    def require(condition, error):
+        if not condition:
+            raise ClientError(error)
+
+    def text_field(value, limit, label, allow_empty=False):
+        require(isinstance(value, str), f"Поле {label} должно содержать текст.")
+        value = value.strip()
+        require((allow_empty or value) and len(value.encode("utf-16-le")) // 2 <= limit,
+                f"Недопустимая длина поля {label}.")
+        return value
+
+    def integer(value, low, high, label):
+        require(type(value) is int and low <= value <= high, f"Некорректное число в поле {label}.")
+        return value
+
+    require(isinstance(plan, dict) and plan.keys() <= {
+        "format", "key", "name", "overview", "week", "templates", "activities", "sources", "strengthMode"
+    }, "Некорректные поля ежедневного плана.")
+    match = DAILY_KEY.fullmatch(plan.get("key", "")) if isinstance(plan.get("key"), str) else None
+    require(match is not None, "Нужен ключ daily-queue-YYYYMMDD или daily-queue-YYYYMMDD-NNN.")
+    try:
+        date.fromisoformat(match[1])
+    except ValueError:
+        raise ClientError("Дата в ключе ежедневного плана некорректна.") from None
+    require(plan.get("format") == "fitdiary-plan/1" and plan.get("strengthMode") == "sequence"
+            and plan.get("activities") == [], "Для ежедневного плана нужны strengthMode=sequence и пустые activities.")
+    text_field(plan.get("name"), 120, "name")
+    text_field(plan.get("overview"), 8000, "overview")
+    week = plan.get("week")
+    require(isinstance(week, list) and len(week) == 7, "Для совместимости нужны семь строк week.")
+    days = set()
+    for row in week:
+        require(isinstance(row, dict) and set(row) == {"dayOfWeek", "morning", "strength", "home"},
+                "Неверный формат строки week.")
+        days.add(integer(row["dayOfWeek"], 1, 7, "dayOfWeek"))
+        for label in ("morning", "strength", "home"):
+            text_field(row[label], 1500, label)
+    require(len(days) == 7, "Дни недели должны быть уникальными.")
+    visits = plan.get("templates")
+    require(isinstance(visits, list) and 1 <= len(visits) <= 3, "В ежедневном плане должно быть 1–3 назначения.")
+    seen_ids = set()
+    for visit in visits:
+        require(isinstance(visit, dict) and set(visit) == {"name", "exercises"}, "Некорректные поля назначения.")
+        name = text_field(visit["name"], 80, "templates.name")
+        prescription_id, separator, title = name.partition(" | ")
+        require(name == visit["name"] and separator and title.strip() and identifier(prescription_id) == prescription_id,
+                "Название назначения должно начинаться с канонического UUID и разделителя « | ».")
+        require(prescription_id not in seen_ids, "UUID назначений внутри очереди должны быть уникальными.")
+        seen_ids.add(prescription_id)
+        exercises = visit["exercises"]
+        require(isinstance(exercises, list) and 1 <= len(exercises) <= 100, "В назначении нужно 1–100 упражнений.")
+        seen_exercises = set()
+        for row in exercises:
+            require(isinstance(row, dict) and row.keys() <=
+                    {"name", "muscleGroup", "equipment", "targetSets", "targetReps", "note"},
+                    "Некорректные поля упражнения.")
+            identity_parts = []
+            for label, limit in (("name", 120), ("muscleGroup", 80), ("equipment", 80)):
+                value = row.get(label, "Другое" if label == "equipment" else None)
+                normalized = " ".join(value.split()) if isinstance(value, str) else value
+                identity_parts.append(text_field(normalized, limit, label).lower())
+            identity = tuple(identity_parts)
+            require(identity not in seen_exercises, "В назначении повторяется упражнение.")
+            seen_exercises.add(identity)
+            integer(row.get("targetSets", 3), 1, 100, "targetSets")
+            if row.get("targetReps") is not None:
+                integer(row["targetReps"], 1, 999, "targetReps")
+            if row.get("note") is not None:
+                text_field(row["note"], 500, "note", allow_empty=True)
+    sources = plan.get("sources", [])
+    require(isinstance(sources, list) and len(sources) <= 10, "Некорректный список источников.")
+    for source in sources:
+        require(isinstance(source, dict) and set(source) == {"title", "url"}, "Некорректные поля источника.")
+        text_field(source["title"], 200, "sources.title")
+        address = text_field(source["url"], 2048, "sources.url")
+        require(not re.search(r"[\s<>\\{}|\"^\x00-\x1f]|%(?![A-Fa-f0-9]{2})", address), "Некорректный URL источника.")
+        try:
+            url = urllib.parse.urlsplit(address)
+        except ValueError:
+            raise ClientError("Некорректный URL источника.") from None
+        require(url.scheme == "https" and url.hostname and url.username is None, "Для источника нужна HTTPS-ссылка.")
+
+
+def queue_status(client: HttpClient, device: str, diary_id: str, athlete_id: int) -> dict:
+    device, diary_id = identifier(device), identifier(diary_id)
+    if type(athlete_id) is not int or not 1 <= athlete_id < 2**63:
+        raise ClientError("Нужен положительный числовой ID профиля.")
+    base = f"/reports?deviceId={device}&limit=10"
+    path, seen_cursors = base, set()
+    best = {"id": None, "plan": None}
+    while True:
+        page = client.json(path)
+        if not isinstance(page.get("reports"), list) or "nextCursor" not in page:
+            raise ClientError("Сервер вернул некорректную страницу отчётов.")
+        for report in page["reports"]:
+            if not isinstance(report, dict) or report.get("status") != "ready" or report.get("deviceId") != device:
+                continue
+            try:
+                envelope = json.loads(report.get("body", ""))
+                if (not isinstance(envelope, dict) or set(envelope) != {"format", "diaryId", "athleteId", "plan"}
+                        or envelope["format"] != "fitdiary-plan-delivery/1" or envelope["diaryId"] != diary_id
+                        or type(envelope["athleteId"]) is not int or envelope["athleteId"] != athlete_id):
+                    continue
+                plan = envelope["plan"]
+                validate_daily_queue(plan)
+                report_id = identifier(report.get("id"))
+            except (ClientError, TypeError, ValueError, RecursionError):
+                continue
+            # Pages are newest first. On equal revision keep the first publication encountered.
+            if best["plan"] is None or plan["key"] > best["plan"]["key"]:
+                best = {"id": report_id, "plan": plan}
+        if page["nextCursor"] is None:
+            return best
+        cursor = identifier(page["nextCursor"])
+        if cursor in seen_cursors:
+            raise ClientError("Сервер повторил указатель страницы отчётов.")
+        seen_cursors.add(cursor)
+        path = f"{base}&before={cursor}"
+
+
 def publish_plan(client: HttpClient, args) -> dict:
     device, sha = identifier(args.device), checksum(args.snapshot_sha)
     path = args.plan_file
@@ -319,6 +443,8 @@ def publish_plan(client: HttpClient, args) -> dict:
             or not isinstance(plan.get("week"), list) or len(plan["week"]) != 7
             or not (plan.get("templates") or plan.get("activities"))):
         raise ClientError("Выберите пакет программы fitdiary-plan/1 с расписанием и упражнениями.")
+    if plan["key"] == "daily-queue" or plan["key"].startswith("daily-queue-"):
+        validate_daily_queue(plan)
     # Resolve the recipient in the immutable source, including when retrying a successful delivery.
     diary = client.json(f"/devices/{device}/snapshot/diary?sha256={sha}", limit=16 * 1024 * 1024)
     diary_id = identifier(diary["settings"]["diaryId"])
@@ -364,6 +490,10 @@ def main(argv=None, *, vault=None, opener=None) -> int:
         snapshot.add_argument("--device", required=True)
         fetch = commands.add_parser("download")
         fetch.add_argument("--device", required=True); fetch.add_argument("--output-dir", type=Path, required=True)
+        status = commands.add_parser("queue-status")
+        status.add_argument("--device", required=True)
+        status.add_argument("--diary-id", required=True)
+        status.add_argument("--athlete-id", type=int, required=True)
         report = commands.add_parser("publish-report")
         report.add_argument("--device", required=True); report.add_argument("--snapshot-sha", required=True)
         report.add_argument("--title", required=True); report.add_argument("--body-file", type=Path, required=True)
@@ -389,6 +519,8 @@ def main(argv=None, *, vault=None, opener=None) -> int:
                 result = metadata(client.json(f"/devices/{device}/snapshot"), device)
             elif args.command == "download":
                 result = download(client, args.device, args.output_dir)
+            elif args.command == "queue-status":
+                result = queue_status(client, args.device, args.diary_id, args.athlete_id)
             elif args.command == "publish-plan":
                 result = publish_plan(client, args)
             else:
