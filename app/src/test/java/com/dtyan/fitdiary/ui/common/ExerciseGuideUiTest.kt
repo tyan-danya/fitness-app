@@ -149,6 +149,21 @@ class ExerciseGuideUiTest {
         assertThat(file.readBytes()).isEqualTo(original)
     }
 
+    @Test fun workingMusclesOpenFromExercisePreviewAndStayInSyncWithTheMovement() {
+        val name = "Жим гантелей сидя"
+        val guide = ExerciseGuides.resolve(name, "Гантели")
+        render { ExerciseVisualOverview(guide, name, null, {}) }
+        compose.onNodeWithContentDescription("Схема движения: $name").assertExists()
+        compose.onNodeWithText("передняя дельта, средняя дельта", substring = true).assertExists()
+        compose.onNodeWithText("трицепс", substring = true).assertExists()
+        compose.onNodeWithText("широчайш", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("exercise-muscle-preview").performClick()
+        compose.onNodeWithText("Работающие мышцы").assertIsDisplayed()
+        capture("exercise-shoulder-muscles-320dp-font130")
+        compose.onNodeWithContentDescription("Закрыть справку").performClick()
+        compose.onNodeWithTag("exercise-muscle-preview").assertIsDisplayed()
+    }
+
     @Test fun unknownCustomExerciseClearlyLabelsGenericHelp() {
         val guide = ExerciseGuides.resolve("Мой авторский комплекс", "Другое")
         assertThat(guide.isGeneric).isTrue()

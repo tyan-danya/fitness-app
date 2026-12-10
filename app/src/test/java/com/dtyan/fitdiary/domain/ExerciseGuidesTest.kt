@@ -128,7 +128,7 @@ class ExerciseGuidesTest {
     }
 
     @Test fun catalogKeysAndSourceLinksAreSuitableForOfflineArtworkAndExternalLinks() {
-        assertThat(ExerciseGuides.all).hasSize(48)
+        assertThat(ExerciseGuides.all).hasSize(51)
         assertThat(ExerciseGuides.all.map { it.key }.distinct()).hasSize(ExerciseGuides.all.size)
         ExerciseGuides.all.forEach { guide ->
             assertThat(guide.key.matches(Regex("[a-z][a-z0-9_]*"))).isTrue()
@@ -141,5 +141,14 @@ class ExerciseGuidesTest {
                 assertThat(source.title).isNotEmpty()
             }
         }
+    }
+
+    @Test fun importedStrengthExercisesResolveToExactGuidesWithoutChangingCatalogRows() {
+        assertThat(ExerciseGuides.resolve("Гакк-присед в тренажёре", "Тренажёр").key).isEqualTo("hack_squat")
+        assertThat(ExerciseGuides.resolve("Гак-присед", "Тренажер").key).isEqualTo("hack_squat")
+        assertThat(ExerciseGuides.resolve("Разведение бёдер сидя", "Тренажёр").key).isEqualTo("seated_hip_abduction")
+        assertThat(ExerciseGuides.resolve("Сведение бёдер сидя", "Тренажёр").isGeneric).isTrue()
+        assertThat(ExerciseGuides.resolve("Тяга каната к лицу", "Блок").key).isEqualTo("face_pull")
+        assertThat(ExerciseGuides.resolve("Тяга каната к лицу", "Штанга").isGeneric).isTrue()
     }
 }

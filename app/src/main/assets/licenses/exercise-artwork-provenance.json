@@ -1418,6 +1418,57 @@
           }
         }
       ]
+    },
+    {
+      "key": "hack_squat",
+      "origin": "generated",
+      "credit": "ФитДневник · иллюстрация создана с помощью ИИ",
+      "sourceUrl": "",
+      "licenseUrl": "",
+      "caption": "Каретка со спинкой и плечевыми упорами движется по направляющим; стопы остаются на платформе.",
+      "darkBackground": false,
+      "frames": [
+        {
+          "resource": "exercise_hack_squat_1",
+          "path": "app/src/main/res/drawable-nodpi/exercise_hack_squat_1.webp",
+          "sha256": "7e54708bc74944ee650977618a57604c8e891a6aaeb4075b9253999fe4430247",
+          "changes": "Original AI-generated exercise illustration reduced to 768 × 768 WebP."
+        }
+      ]
+    },
+    {
+      "key": "seated_hip_abduction",
+      "origin": "generated",
+      "credit": "ФитДневник · иллюстрация создана с помощью ИИ",
+      "sourceUrl": "",
+      "licenseUrl": "",
+      "caption": "При разведении колени давят на подушки, расположенные снаружи бёдер.",
+      "darkBackground": false,
+      "frames": [
+        {
+          "resource": "exercise_seated_hip_abduction_1",
+          "path": "app/src/main/res/drawable-nodpi/exercise_seated_hip_abduction_1.webp",
+          "sha256": "727f5955d87cccae6aef71e64bbf5bb2853ddc0ef6e1ff1f7a10ce71c364c3ba",
+          "changes": "Original AI-generated exercise illustration reduced to 768 × 768 WebP."
+        }
+      ]
+    },
+    {
+      "key": "face_pull",
+      "origin": "generated",
+      "credit": "ФитДневник · иллюстрация создана с помощью ИИ",
+      "sourceUrl": "",
+      "licenseUrl": "",
+      "caption": "Ролик выставлен примерно на уровне глаз. Концы каната расходятся к вискам.",
+      "darkBackground": false,
+      "frames": [
+        {
+          "resource": "exercise_face_pull_1",
+          "path": "app/src/main/res/drawable-nodpi/exercise_face_pull_1.webp",
+          "sha256": "80d93e358016cb430350d29dc98bea02ceac16c44c8f9fee74fd9b3b574ee794",
+          "changes": "Original AI-generated exercise illustration reduced to 768 × 768 WebP."
+        }
+      ]
     }
   ]
 }

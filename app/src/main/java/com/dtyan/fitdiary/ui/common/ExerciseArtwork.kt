@@ -17,6 +17,30 @@ object ExerciseArtwork {
     fun find(key: String): ExerciseArt? = illustrations[key]
 
     private val illustrations: Map<String, ExerciseArt> = mapOf(
+        "hack_squat" to ExerciseArt(
+            frames = listOf(R.drawable.exercise_hack_squat_1),
+            credit = "ФитДневник · иллюстрация создана с помощью ИИ",
+            sourceUrl = "",
+            licenseUrl = "",
+            caption = "Каретка со спинкой и плечевыми упорами движется по направляющим; стопы остаются на платформе.",
+            darkBackground = false,
+        ),
+        "seated_hip_abduction" to ExerciseArt(
+            frames = listOf(R.drawable.exercise_seated_hip_abduction_1),
+            credit = "ФитДневник · иллюстрация создана с помощью ИИ",
+            sourceUrl = "",
+            licenseUrl = "",
+            caption = "При разведении колени давят на подушки, расположенные снаружи бёдер.",
+            darkBackground = false,
+        ),
+        "face_pull" to ExerciseArt(
+            frames = listOf(R.drawable.exercise_face_pull_1),
+            credit = "ФитДневник · иллюстрация создана с помощью ИИ",
+            sourceUrl = "",
+            licenseUrl = "",
+            caption = "Ролик выставлен примерно на уровне глаз. Концы каната расходятся к вискам.",
+            darkBackground = false,
+        ),
         "barbell_bench_press" to ExerciseArt(
             frames = listOf(R.drawable.exercise_barbell_bench_press_1, R.drawable.exercise_barbell_bench_press_2),
             credit = "Everkinetic; Bryl Lim / Workout Guide · CC BY-SA 4.0",

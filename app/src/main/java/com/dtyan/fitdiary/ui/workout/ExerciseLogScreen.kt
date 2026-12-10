@@ -3,7 +3,6 @@
 package com.dtyan.fitdiary.ui.workout
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -96,8 +95,7 @@ import com.dtyan.fitdiary.ui.common.DislikeToggle
 import com.dtyan.fitdiary.ui.common.DislikedPill
 import com.dtyan.fitdiary.ui.common.EmptyState
 import com.dtyan.fitdiary.ui.common.ExerciseGuideButton
-import com.dtyan.fitdiary.ui.common.ExerciseGuideThumb
-import com.dtyan.fitdiary.ui.common.ExercisePhotoThumb
+import com.dtyan.fitdiary.ui.common.ExerciseVisualOverview
 import com.dtyan.fitdiary.ui.common.FavoriteToggle
 import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.FitButtonKind
@@ -497,10 +495,6 @@ private fun AthleteExerciseLogScreen(
     }
 }
 
-/**
- * Шапка упражнения: своё фото или встроенная схема, оборудование и рекорд,
- * а под ними две подписанные кнопки — «Техника» и «Фото тренажёра».
- */
 @Composable
 private fun ExerciseHeaderBlock(
     exerciseName: String,
@@ -514,39 +508,28 @@ private fun ExerciseHeaderBlock(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val guide = ExerciseGuides.resolve(exerciseName, equipment)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (photoPath != null) {
-            ExercisePhotoThumb(
-                photoPath = photoPath,
-                size = 72.dp,
-                modifier = Modifier.clickable(onClickLabel = "Открыть фото тренажёра", onClick = onOpenPhoto),
-                fallback = { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh)) },
-            )
-        } else {
-            ExerciseGuideThumb(guide, size = 72.dp, displayName = exerciseName)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ExerciseVisualOverview(guide, exerciseName, photoPath, onOpenPhoto)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             recordWeightKg?.let {
                 StatusPill("Рекорд: ${Format.weight(it)} кг", icon = Icons.Rounded.EmojiEvents,
                     container = fitAccents.gold.copy(alpha = 0.16f), contentColor = MaterialTheme.colorScheme.onSurface)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ExerciseGuideButton(guide, photoPath, displayName = exerciseName)
-                Box {
-                    FitButton(if (photoPath == null) "Фото тренажёра" else "Сменить фото", { menuOpen = true },
-                        kind = FitButtonKind.Plain, compact = true, icon = Icons.Rounded.PhotoCamera)
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(text = { Text("Сфотографировать") },
-                            leadingIcon = { Icon(Icons.Rounded.PhotoCamera, null) },
-                            onClick = { menuOpen = false; onCamera() })
-                        DropdownMenuItem(text = { Text("Из галереи") },
-                            leadingIcon = { Icon(Icons.Rounded.Image, null) },
-                            onClick = { menuOpen = false; onGallery() })
-                        if (photoPath != null) DropdownMenuItem(
-                            text = { Text("Удалить фото", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
-                            onClick = { menuOpen = false; onDelete() })
-                    }
+            ExerciseGuideButton(guide, photoPath, displayName = exerciseName)
+            Box {
+                FitButton(if (photoPath == null) "Фото тренажёра" else "Сменить фото", { menuOpen = true },
+                    kind = FitButtonKind.Plain, compact = true, icon = Icons.Rounded.PhotoCamera)
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Сфотографировать") },
+                        leadingIcon = { Icon(Icons.Rounded.PhotoCamera, null) },
+                        onClick = { menuOpen = false; onCamera() })
+                    DropdownMenuItem(text = { Text("Из галереи") },
+                        leadingIcon = { Icon(Icons.Rounded.Image, null) },
+                        onClick = { menuOpen = false; onGallery() })
+                    if (photoPath != null) DropdownMenuItem(
+                        text = { Text("Удалить фото", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                        onClick = { menuOpen = false; onDelete() })
                 }
             }
         }

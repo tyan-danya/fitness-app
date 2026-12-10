@@ -44,3 +44,5 @@ changes, and distribute adaptations under the same license.
 
 License text: https://creativecommons.org/licenses/by-sa/4.0/legalcode
 Human-readable summary: https://creativecommons.org/licenses/by-sa/4.0/
+
+Added 2026-12-10 as original AI-generated illustrations: hack squat, seated hip abduction and rope face pull. Each exercise is shown with its equipment. Exact file paths and SHA-256 values are in the provenance manifest.

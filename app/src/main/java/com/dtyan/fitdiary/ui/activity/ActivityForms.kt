@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import com.dtyan.fitdiary.data.db.ActivityDefinition
 import com.dtyan.fitdiary.domain.ActivityKind
 import com.dtyan.fitdiary.domain.ActivityMetric
+import com.dtyan.fitdiary.domain.ExerciseGuides
+import com.dtyan.fitdiary.ui.common.ExerciseVisualOverview
 import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.FitButtonKind
 import com.dtyan.fitdiary.ui.common.Format
@@ -29,6 +31,10 @@ import java.time.LocalDate
 internal fun ActivityEntryEditor(draft: ActivityEntryDraft, definition: ActivityDefinition, ownerName: String,
     busy: Boolean, onChange: ((ActivityEntryDraft) -> ActivityEntryDraft) -> Unit,
     modifier: Modifier = Modifier) {
+    val guide = remember(definition.key, definition.name, definition.kind) {
+        if (definition.kind == ActivityKind.WALK) null
+        else ExerciseGuides.forActivity(definition).takeUnless { it.isGeneric }
+    }
     LazyColumn(modifier.fillMaxSize().testTag("activity-entry-editor"), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item("title") {
@@ -56,6 +62,9 @@ internal fun ActivityEntryEditor(draft: ActivityEntryDraft, definition: Activity
                 item("speed") { ActivityNumberField("Скорость, км/ч · необязательно", draft.speed, { value -> onChange { it.copy(speed = value) } }, busy, decimal = true) }
                 item("incline") { ActivityNumberField("Наклон, % · необязательно", draft.incline, { value -> onChange { it.copy(incline = value) } }, busy, decimal = true) }
             }
+        }
+        if (guide != null) item("exercise-visual") {
+            ExerciseVisualOverview(guide, definition.name, photoPath = null, onOpenPhoto = {})
         }
         if (definition.kind != ActivityKind.WALK) item("clean") {
             CleanResultCheckbox(draft.isClean, { value -> onChange { it.copy(isClean = value) } }, !busy)

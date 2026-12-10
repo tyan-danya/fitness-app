@@ -169,6 +169,8 @@ class ActivityUiSmokeTest {
         compose.onNodeWithContentDescription("Изменить запись: Отжимания — с колен").performClick()
         waitForText("Повторы за один подход")
         compose.onNode(hasSetTextAction() and hasText("Повторы за один подход")).performTextReplacement("9")
+        compose.onNodeWithTag("activity-entry-editor").performScrollToNode(hasTestTag("exercise-muscle-preview"))
+        compose.onNodeWithTag("exercise-muscle-preview").assertIsDisplayed()
         compose.onNodeWithText("Сохранить · Даня").performClick()
         waitForText("Отжимания — с колен: запись сохранена")
         compose.onNodeWithTag("activity-day-list").performScrollToNode(hasContentDescription("Удалить запись: Отжимания — с колен"))

@@ -367,6 +367,7 @@ class WorkoutUiSmokeTest {
         compose.onNodeWithText("Миша", substring = false).performScrollTo().performClick()
         waitForText("Подход для: Миша")
         waitForText(friendFirst.name)
+        compose.onNodeWithTag("exercise-log-list").performScrollToKey("input")
         compose.onNodeWithText("Записать · Миша").performScrollTo().performClick()
         compose.waitUntil(10_000) {
             compose.waitForIdle()

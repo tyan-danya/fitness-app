@@ -22,6 +22,9 @@ The `assisted-dip` frame depicts a seated dip press and appears in the seated pr
 
 | Guide key | Origin / slug | Frames | Clarification |
 | --- | --- | --- | --- |
+| `hack_squat` | generated | 1 | Каретка со спинкой и плечевыми упорами движется по направляющим; стопы остаются на платформе. |
+| `seated_hip_abduction` | generated | 1 | При разведении колени давят на подушки, расположенные снаружи бёдер. |
+| `face_pull` | generated | 1 | Ролик выставлен примерно на уровне глаз. Концы каната расходятся к вискам. |
 | `barbell_bench_press` | `bench-press` | 2 |  |
 | `dumbbell_bench_press` | `dumbbell-bench-press` | 2 |  |
 | `machine_chest_press` | `machine-chest-press` | 1 | Пример рычажного тренажёра; расположение рукояток и регулировок зависит от модели. |

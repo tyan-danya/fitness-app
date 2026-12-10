@@ -116,7 +116,8 @@ class SkipDislikeReplaceUiTest {
             onReplaceExercise = { _, _ -> }) }
         waitFor(hasText("Подход для: Даня"))
         waitFor(hasText("План: упражнение 2 из 3"))
-        compose.onNodeWithTag("exercise-log-list").performScrollToNode(hasText("Пропустить в этой тренировке"))
+        compose.onNodeWithTag("exercise-log-list").performScrollToKey("complete_exercise")
+        compose.onNodeWithText("Пропустить в этой тренировке").performScrollTo()
         capture("skip-exercise-log-320dp-font130")
         compose.onNodeWithText("Пропустить в этой тренировке").performClick()
 

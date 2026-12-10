@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.dtyan.fitdiary.domain.ExerciseGuide
+import com.dtyan.fitdiary.domain.ExerciseMuscles
 
 /** Personal photographs stay first; the bundled drawing also works with a missing photo file. */
 @Composable
@@ -42,18 +43,23 @@ fun ExerciseGuideThumb(
     ExercisePhotoThumb(photoPath, size, modifier
         .semantics { contentDescription = "Схема и техника: $displayName" }
         .clickable(role = Role.Button, onClickLabel = "Открыть схему и технику") { open = true }) {
-        Surface(Modifier.fillMaxSize(), color = art?.let { if (it.darkBackground) Color(0xFF26303C) else Color.White }
-            ?: MaterialTheme.colorScheme.surfaceContainerHigh) {
-            val frame = art?.frames?.firstOrNull()
-            if (frame != null) Image(painterResource(frame), contentDescription = null,
-                modifier = Modifier.fillMaxSize().padding(2.dp), contentScale = ContentScale.Fit)
-            else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.FitnessCenter, contentDescription = null,
-                    modifier = Modifier.size(size * 0.5f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+        GuidePicture(art, size)
     }
     if (open) ExerciseGuideDialog(guide, photoPath, displayName) { open = false }
+}
+
+@Composable
+internal fun GuidePicture(art: ExerciseArt?, size: Dp) {
+    Surface(Modifier.fillMaxSize(), color = art?.let { if (it.darkBackground) Color(0xFF26303C) else Color.White }
+        ?: MaterialTheme.colorScheme.surfaceContainerHigh) {
+        val frame = art?.frames?.firstOrNull()
+        if (frame != null) Image(painterResource(frame), contentDescription = null,
+            modifier = Modifier.fillMaxSize().padding(2.dp), contentScale = ContentScale.Fit)
+        else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.FitnessCenter, contentDescription = null,
+                modifier = Modifier.size(size * 0.5f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
@@ -69,8 +75,10 @@ fun ExerciseGuideDialog(
     guide: ExerciseGuide,
     photoPath: String? = null,
     displayName: String = guide.title,
+    musclesFirst: Boolean = false,
     onDismiss: () -> Unit,
 ) {
+    val profile = ExerciseMuscles.forGuide(guide)
     val art = ExerciseArtwork.find(guide.key)
     val links = LocalUriHandler.current
     var showPhoto by rememberSaveable(photoPath) { mutableStateOf(false) }
@@ -94,6 +102,7 @@ fun ExerciseGuideDialog(
                         Text("Общая справка об оборудовании. Для точной техники уточните название упражнения.",
                             style = MaterialTheme.typography.bodyMedium)
                     }
+                    if (musclesFirst && profile != null) item("muscles") { MuscleGuideSection(profile) }
                     if (art != null && art.frames.isNotEmpty()) {
                         art.frames.forEachIndexed { index, frame ->
                             item("frame_$index") {
@@ -112,6 +121,7 @@ fun ExerciseGuideDialog(
                     } else item("no_drawing") {
                         Text("Для этого упражнения пока нет встроенной схемы.", style = MaterialTheme.typography.bodySmall)
                     }
+                    if (!musclesFirst && profile != null) item("muscles") { MuscleGuideSection(profile) }
                     if (photoPath != null) item("personal_photo") {
                         TextButton(onClick = { showPhoto = true }) { Text("Открыть моё фото тренажёра") }
                     }
