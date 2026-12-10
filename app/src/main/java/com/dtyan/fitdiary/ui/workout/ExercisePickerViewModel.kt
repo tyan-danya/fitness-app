@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dtyan.fitdiary.data.db.Exercise
 import com.dtyan.fitdiary.data.db.ExerciseSeed
-import com.dtyan.fitdiary.data.db.WorkoutTemplate
 import com.dtyan.fitdiary.data.repo.ExerciseRepository
 import com.dtyan.fitdiary.data.repo.TemplateRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
@@ -40,11 +39,10 @@ data class PickerUiState(
 
 private data class PickerFilters(val query: String, val equipment: String?, val onlyFavorites: Boolean)
 
-/** Где можно заменить упражнение: в невыполненном плане этой тренировки и в программах участника. */
+/** Состояние выбранного упражнения в открытой тренировке. */
 data class ReplaceTargets(
     val exercise: Exercise? = null,
     val inWorkout: Boolean = false,
-    val templates: List<WorkoutTemplate> = emptyList(),
     val loaded: Boolean = false,
 )
 
@@ -56,6 +54,7 @@ class ExercisePickerViewModel(
     /** Не null — каталог подбирает замену этому упражнению, а не добавляет новое. */
     private val replaceExerciseId: Long? = null,
     private val templateRepository: TemplateRepository? = null,
+    private val settings: com.dtyan.fitdiary.data.SettingsStore? = null,
 ) : ViewModel() {
 
     private val query = MutableStateFlow("")
@@ -86,7 +85,7 @@ class ExercisePickerViewModel(
                 val inWorkout = workoutId != null && workoutRepository?.observePlan(workoutId)?.first()
                     ?.any { it.exercise.id == replaceExerciseId && it.completedAt == null } == true
                 _replaceTargets.value = ReplaceTargets(exerciseRepository.getById(replaceExerciseId), inWorkout,
-                    templateRepository?.templatesWithExercise(replaceExerciseId, resolved).orEmpty(), loaded = true)
+                    loaded = true)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { _error.value = "Не удалось найти, где стоит упражнение. Откройте замену ещё раз." }
         }
@@ -106,8 +105,12 @@ class ExercisePickerViewModel(
 
     private val filters = combine(query, equipment, onlyFavorites) { q, eq, only -> PickerFilters(q.trim(), eq, only) }
 
+    private val availableCatalog = combine(exerciseRepository.observeExercises(),
+        owner.filterNotNull().flatMapLatest { id -> settings?.observeUnavailableEquipmentExercises(id) ?: flowOf(emptySet()) }
+    ) { catalog, unavailable -> catalog.filterNot { it.id in unavailable } }
+
     val uiState: StateFlow<PickerUiState> = combine(
-        exerciseRepository.observeExercises(),
+        availableCatalog,
         filters,
         usedIds,
         marks,
@@ -176,12 +179,9 @@ class ExercisePickerViewModel(
 
     private var replacing = false
 
-    /**
-     * Заменить выбранным упражнением в этой тренировке ([inWorkout]) и в программах [templateIds].
-     * [onDone] получает новое упражнение, если оно встало в тренировку, иначе null.
-     */
-    fun replace(newExerciseId: Long, inWorkout: Boolean, templateIds: List<Long>, onDone: (Long?) -> Unit) {
+    fun replace(newExerciseId: Long, onDone: (Long?) -> Unit) {
         val old = replaceExerciseId ?: return
+        val session = workoutId ?: return
         val athleteId = owner.value ?: return
         val repository = templateRepository ?: return
         if (replacing) return
@@ -189,8 +189,8 @@ class ExercisePickerViewModel(
         viewModelScope.launch {
             try {
                 _error.value = null
-                repository.replaceExercise(old, newExerciseId, workoutId?.takeIf { inWorkout }, templateIds, athleteId)
-                onDone(newExerciseId.takeIf { inWorkout })
+                repository.replaceExercise(old, newExerciseId, session, emptyList(), athleteId)
+                onDone(newExerciseId)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _error.value = e.message ?: "Не удалось заменить упражнение. Попробуйте ещё раз." }
             finally { replacing = false }

@@ -55,7 +55,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.dtyan.fitdiary.ui.navigation.AppRoot
 import com.dtyan.fitdiary.ui.stats.WorkoutDetailsScreen
-import com.dtyan.fitdiary.ui.templates.TemplatesScreen
+import com.dtyan.fitdiary.ui.home.QueuePlanScreen
 import com.dtyan.fitdiary.ui.theme.FitDiaryTheme
 import com.dtyan.fitdiary.ui.workout.ActiveWorkoutScreen
 import com.dtyan.fitdiary.ui.workout.ExerciseLogScreen
@@ -238,7 +238,7 @@ class DesignGalleryTest {
                         "picker" -> ExercisePickerScreen(activeWorkoutId, {}, {})
                         "log" -> ExerciseLogScreen(activeWorkoutId, benchId, {})
                         "activity" -> ActivityScreen(onBack = {})
-                        "templates" -> TemplatesScreen(onBack = {}, onOpenWorkout = {})
+                        "plan" -> QueuePlanScreen(onOpenWorkout = {})
                         "details" -> WorkoutDetailsScreen(finishedWorkoutId, {})
                         "stopwatch" -> FitSectionScope(FitSection.WORKOUT) { Surface(color = MaterialTheme.colorScheme.background) {
                             val vm: ActivityViewModel = viewModel { ActivityViewModel(container.activityRepository, 1L, container.settings) }
@@ -271,7 +271,7 @@ class DesignGalleryTest {
         compose.onNodeWithText("История отжиманий").performClick()
         waitForText("Все варианты отжиманий вместе"); capture("13c-pushup-history-$suffix")
         show("stopwatch", "Результат для"); capture("16-stopwatch-$suffix")
-        show("templates", "Сохранить силу"); capture("14-templates-$suffix")
+        show("plan", "Очередь тренировок"); capture("14-plan-$suffix")
         show("details", "Жим штанги лёжа"); capture("15-workout-details-$suffix")
     }
 
@@ -280,7 +280,7 @@ class DesignGalleryTest {
     @Test fun darkGallery() = gallery(dark = true)
 
     private companion object {
-        val TABS = listOf("nutrition", "programs", "journal")
-        val TAB_FILES = listOf("nutrition", "programs", "journal")
+        val TABS = listOf("nutrition", "plan", "journal")
+        val TAB_FILES = listOf("nutrition", "plan", "journal")
     }
 }

@@ -66,10 +66,25 @@ class AccountPlanImporterTest {
             async(Dispatchers.Default) { importer.apply(report, session) }).awaitAll()
         assertThat(results.count { it }).isEqualTo(1)
         assertThat(plans.observePlans(1).first()).hasSize(1)
-        assertThat(templates.observeTemplates(1).first()).hasSize(1)
+        assertThat(templates.observeTemplates(1).first()).isEmpty()
+        val sequence = DeliveredStrengthQueue.from(plans.observePlans(1).first())!!
+        val visit = sequence.visit(0, database.exerciseDao().getActiveOnce(), emptySet(), emptySet(), emptyList())
+        assertThat(visit.title).isEqualTo("Пример силовой")
+        assertThat(visit.items).hasSize(1)
         assertThat(templates.observeTemplates(2).first()).isEmpty()
         assertThat(activities.getAllEntries(1)).isEmpty()
         assertThat(database.workoutDao().getActiveOnce(1)).isNull()
+    }
+
+    @Test fun acceptingAnInstalledCalendarMovesItsStrengthSessionsIntoTheQueueOnlyOnce() = runBlocking {
+        val legacy = PlanDelivery.parse(report.getValue("body").jsonPrimitive.content).plan
+        plans.importPlan(legacy, 1)
+        assertThat(DeliveredStrengthQueue.from(plans.observePlans(1).first())).isNull()
+        assertThat(importer().apply(report, session)).isTrue()
+        assertThat(importer().apply(report, session)).isFalse()
+        assertThat(DeliveredStrengthQueue.from(plans.observePlans(1).first())?.key).isEqualTo(legacy.key)
+        assertThat(templates.observeTemplates(1).first()).hasSize(1)
+        assertThat(plans.observePlans(1).first()).hasSize(1)
     }
 
     @Test fun wrongProfileDiaryDeviceOrUncachedBodyCannotApply() = runBlocking {

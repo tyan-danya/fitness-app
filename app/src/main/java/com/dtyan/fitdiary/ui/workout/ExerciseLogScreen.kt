@@ -113,7 +113,9 @@ import com.dtyan.fitdiary.ui.common.StatusPill
 import com.dtyan.fitdiary.ui.common.rememberPhotoPicker
 import com.dtyan.fitdiary.ui.common.sectionColors
 import com.dtyan.fitdiary.ui.theme.fitAccents
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import com.dtyan.fitdiary.data.repo.RollingWorkoutRepository
 
 /** Сравнение сегодняшнего подхода с одноимённым (по setIndex) из прошлой тренировки. */
 private data class SetTrend(val text: String)
@@ -156,9 +158,27 @@ fun ExerciseLogScreen(
         }
         return@FitSectionScope
     }
+    var participantExercise by remember(selected.id, workoutId, exerciseId) {
+        mutableStateOf<Long?>(exerciseId.takeIf { selected.id == workoutId || !RollingWorkoutRepository.isQueued(selected) })
+    }
+    LaunchedEffect(selected.id, workoutId, exerciseId) {
+        if (participantExercise == null) {
+            val pending = container.workoutRepository.observePlan(selected.id).first()
+                .filter { it.completedAt == null && it.skippedAt == null }
+            val next = pending.firstOrNull { it.exercise.id == exerciseId } ?: pending.firstOrNull()
+            if (next == null) {
+                onPlanComplete?.invoke(selected.id) ?: onBack()
+            } else participantExercise = next.exercise.id
+        }
+    }
+    val currentExercise = participantExercise
+    if (currentExercise == null) {
+        Text("Загружаем упражнение участника…", Modifier.padding(16.dp))
+        return@FitSectionScope
+    }
     val names = athletes.associate { it.id to it.name }
     AthleteExerciseLogScreen(
-        workoutId = selected.id, exerciseId = exerciseId, onBack = onBack,
+        workoutId = selected.id, athleteId = selected.athleteId, exerciseId = currentExercise, onBack = onBack,
         athleteName = names[selected.athleteId] ?: "Участник",
         participants = available, participantNames = names,
         onSelect = { selectedId = it; onParticipantChanged(it) },
@@ -172,13 +192,14 @@ fun ExerciseLogScreen(
             if (nextExerciseId != null && onOpenExercise != null) onOpenExercise(selected.id, nextExerciseId)
             else if (onPlanComplete != null) onPlanComplete(selected.id) else onBack()
         },
-        onReplace = onReplaceExercise?.let { replace -> { replace(selected.id, exerciseId) } },
+        onReplace = onReplaceExercise?.let { replace -> { replace(selected.id, currentExercise) } },
     )
 }
 
 @Composable
 private fun AthleteExerciseLogScreen(
     workoutId: Long,
+    athleteId: Long,
     exerciseId: Long,
     athleteName: String,
     participants: List<Workout>,
@@ -198,7 +219,6 @@ private fun AthleteExerciseLogScreen(
             container.exerciseRepository,
             createSavedStateHandle(),
             container.settings,
-            container.templateRepository,
         )
     }
 
@@ -210,6 +230,8 @@ private fun AthleteExerciseLogScreen(
     val favorite by vm.favorite.collectAsStateWithLifecycle()
     val disliked by vm.disliked.collectAsStateWithLifecycle()
     var offerReplace by rememberSaveable(workoutId) { mutableStateOf(false) }
+    val unavailable by remember(athleteId, container) { container.settings.observeUnavailableEquipmentExercises(athleteId) }
+        .collectAsStateWithLifecycle(initialValue = container.settings.unavailableEquipmentExercises(athleteId))
     val plannedExercise = plan.firstOrNull { it.exercise.id == exerciseId }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -315,11 +337,18 @@ private fun AthleteExerciseLogScreen(
                                 Text(it, style = MaterialTheme.typography.bodyLarge)
                             }
                             planned.note?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                            if (disliked && planned.completedAt == null && onReplace != null) FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                DislikedPill(Modifier.align(Alignment.CenterVertically))
-                                FitButton("Подобрать замену", onReplace, kind = FitButtonKind.Plain, compact = true,
-                                    icon = Icons.Rounded.SwapHoriz, enabled = !ui.saving)
+                            if (planned.completedAt == null && onReplace != null) {
+                                if (disliked) DislikedPill()
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    FitButton("Подобрать замену", onReplace, kind = FitButtonKind.Plain, compact = true,
+                                        icon = Icons.Rounded.SwapHoriz, enabled = !ui.saving)
+                                    val missing = exerciseId in unavailable
+                                    FitButton(if (missing) "Вернуть в план" else "Нет в моём зале", {
+                                        runCatching { container.settings.setEquipmentUnavailable(athleteId, exerciseId, !missing) }
+                                            .onSuccess { if (!missing) onReplace() }
+                                            .onFailure { scope.launch { snackbarHostState.showSnackbar("Не удалось сохранить отметку") } }
+                                    }, kind = FitButtonKind.Plain, compact = true, enabled = !ui.saving)
+                                }
                             }
                         }
                     }
@@ -447,7 +476,7 @@ private fun AthleteExerciseLogScreen(
     if (offerReplace && onReplace != null) AlertDialog(
         onDismissRequest = { offerReplace = false },
         title = { Text("Не нравится: ${ui.exerciseName}") },
-        text = { Text("Отметка сохранена для: $athleteName. В каталоге упражнение уйдёт вниз, в программах будет помечено. " +
+        text = { Text("Отметка сохранена для: $athleteName. Следующие силовые будут учитывать эту отметку. " +
             "Подобрать замену на его место?") },
         confirmButton = { TextButton(onClick = { offerReplace = false; onReplace() }) { Text("Подобрать замену") } },
         dismissButton = { TextButton(onClick = { offerReplace = false }) { Text("Не сейчас") } },

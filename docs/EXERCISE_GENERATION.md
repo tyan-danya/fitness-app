@@ -8,6 +8,10 @@ Images are schematic identification aids. They do not prescribe load or replace 
 
 The ninth illustration has a separate [lying leg curl prompt](EXERCISE_GENERATION_LEG_CURL.md).
 
+### machine_triceps_extension
+
+The equipment diagram added on 2026-12-10 was generated from a text description of a seated selectorized triceps extension machine. It shows a seat, paired upper-arm pads, rotating handles and a weight stack. The request specified a three-quarter view, muted teal padding, charcoal outlines and an opaque warm background. The shipped image was scaled to 512 × 512 and encoded as WebP.
+
 ### dip_assisted
 
 Use case: scientific-educational. Asset type: an offline exercise instructional illustration for a fitness app. An adult gender-neutral athletic mannequin doing assisted parallel bar dips on a gym assisted pull-up/dip station (gravitron). One unambiguous side-three-quarter view: torso upright, hands gripping two waist-height parallel handles, elbows bent slightly backward, both knees resting on a raised horizontal padded assist platform that supports the knees and moves vertically. Tall upright machine frame and weight stack behind, recognizable gym equipment. NOT seated chest press, NOT seated triceps dip machine, NOT bench dips, NOT pull-ups. Show one anatomically correct body with exactly two arms/two legs, neutral wrists and shoulders. Full machine and person in frame. Style: refined simple technical line illustration, pale ivory/white outlines with subtle light-gray shaded clothing and tiny muted mint accents, consistent stroke, readable on a dark teal UI card. Transparent background, no text, no labels, no logos, no scenery. Square composition with generous safe margins. Accuracy of equipment, limb connections and exercise position is essential. No photorealism, no extreme physique. Deliver one coherent image.

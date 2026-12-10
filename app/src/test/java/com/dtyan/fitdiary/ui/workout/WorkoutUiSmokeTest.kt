@@ -1,5 +1,13 @@
 package com.dtyan.fitdiary.ui.workout
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.app.ActivityOptionsCompat
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.inspector.WindowInspector
@@ -15,7 +23,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.dtyan.fitdiary.AppContainer
 import com.dtyan.fitdiary.FitDiaryApp
 import com.dtyan.fitdiary.data.db.Exercise
+import com.dtyan.fitdiary.data.db.ExerciseSeed
 import com.dtyan.fitdiary.data.repo.TemplatePlanItem
+import com.dtyan.fitdiary.export.examplePlan
 import com.dtyan.fitdiary.ui.navigation.AppRoot
 import com.dtyan.fitdiary.ui.templates.TemplatesScreen
 import com.dtyan.fitdiary.ui.theme.FitDiaryTheme
@@ -52,6 +62,7 @@ class WorkoutUiSmokeTest {
             container.profiles.select(1)
             friendId = container.profiles.create("Миша")
             otherId = container.profiles.create("Саша")
+            ExerciseSeed.seed(container.database.openHelper.writableDatabase)
             exerciseId = container.database.exerciseDao().insert(Exercise(name = "Жим лёжа", muscleGroup = "Грудь"))
         }
     }
@@ -93,7 +104,7 @@ class WorkoutUiSmokeTest {
         compose.onNodeWithText("Миша").assertExists()
         compose.onNodeWithText("Саша").assertExists()
         capture("group-chooser-320dp-font130")
-        compose.onNodeWithText("Начать", substring = false).performClick()
+        compose.onNode(hasText("Начать") and hasAnyAncestor(isDialog())).performClick()
         waitForText("Добавить упражнение")
         compose.onNodeWithText("Миша", substring = false).assertExists()
         compose.onNodeWithText("Саша", substring = false).assertExists()
@@ -118,81 +129,91 @@ class WorkoutUiSmokeTest {
         waitForText("Миша")
         compose.waitForIdle()
         compose.onNode(updateTitle).assertDoesNotExist()
-        compose.onNodeWithTag("tab-programs").assertExists()
+        compose.onNodeWithTag("tab-plan").assertExists()
     }
 
-    @Test fun templates_editorAddsCatalogExercise_andSavesAtNarrowWidth() {
+    @Test fun planShowsThreeVisitsAndTargets_andHomeStartsOnlyOwnerInOneTap() {
+        val visits = runBlocking(Dispatchers.IO) {
+            container.templateRepository.create("Старый личный шаблон", listOf(TemplatePlanItem(exerciseId, 3, 8)), athleteId = 1)
+            container.rollingWorkouts.observeUpcoming(1).first()
+        }
+        assertThat(visits).hasSize(3)
+        val first = visits.first()
         render { AppRoot() }
-        waitForText("Программы")
-        compose.onNodeWithTag("tab-programs").performClick()
-        compose.onNodeWithTag("program-library").performScrollToNode(hasText("Создать программу"))
-        compose.onNodeWithText("Создать программу").performClick()
-        waitForText("Название программы")
-        compose.onNode(hasSetTextAction() and hasText("Название программы")).performTextReplacement("Моя первая программа")
-        compose.onNodeWithText("Добавить из каталога").performScrollTo().performClick()
-        waitForText("Жим лёжа")
-        compose.onNodeWithText("Добавить", substring = false).performClick()
-        compose.onNodeWithText("Готово · выбрано: 1").performClick()
-        waitForText("1. Жим лёжа")
-        compose.onNode(hasSetTextAction() and hasText("Повторы · необязательно")).performScrollTo().performTextReplacement("8")
-        capture("template-editor-320dp-font130")
-        compose.onNodeWithText("Сохранить программу").performClick()
-        waitForText("Программа сохранена")
-        compose.onNodeWithTag("program-library").performScrollToNode(hasContentDescription("Начать по программе: Моя первая программа"))
-        runBlocking(Dispatchers.IO) {
-            val template = container.templateRepository.observeTemplates(1).first().single()
-            val row = container.templateRepository.getTemplate(template.id)!!.items.single()
-            assertThat(row.exercise.id).isEqualTo(exerciseId)
-            assertThat(row.targetSets).isEqualTo(3)
-            assertThat(row.targetReps).isEqualTo(8)
-            assertThat(container.database.workoutDao().getActiveOnce(1)).isNull()
+        waitForText(first.title)
+        compose.onNodeWithText("Следующее упражнение · ${first.items.first().exercise.name}").assertIsDisplayed()
+        compose.onNodeWithTag("tab-plan").performClick()
+        waitForText("Очередь тренировок")
+        compose.onNodeWithText("Создать программу").assertDoesNotExist()
+        compose.onNodeWithText("Старый личный шаблон").assertDoesNotExist()
+        visits.forEachIndexed { index, visit ->
+            compose.onNodeWithTag("queue-list").performScrollToNode(hasTestTag("queue-visit-$index"))
+            compose.onNode(hasText(visit.title) and hasAnyAncestor(hasTestTag("queue-visit-$index"))).assertExists()
         }
-    }
-
-    @Test fun libraryPlayStartsOnlyTheOwnerWithOneTap() {
-        val templateId = runBlocking(Dispatchers.IO) {
-            container.templateRepository.create("Верх", listOf(TemplatePlanItem(exerciseId, 3, 8)), athleteId = 1)
-        }
-        var opened = 0L
-        render { TemplatesScreen(onBack = {}, onOpenWorkout = { opened = it }, isTab = true) }
-        waitForText("Верх")
-        val label = "Начать по программе: Верх"
-        compose.onNodeWithTag("program-library").performScrollToNode(hasContentDescription(label))
-        val play = compose.onNodeWithContentDescription(label)
-        val bounds = play.getUnclippedBoundsInRoot()
-        assertThat((bounds.right - bounds.left).value).isAtLeast(48f)
-        assertThat((bounds.bottom - bounds.top).value).isAtLeast(48f)
-        compose.onNodeWithText("Начать", substring = false).assertDoesNotExist()
-        compose.onNodeWithTag("program-details-$templateId").assertExists()
-        play.performClick()
-        compose.waitUntil(10_000) { compose.waitForIdle(); opened > 0 }
+        compose.onNodeWithTag("queue-list").performScrollToNode(hasTestTag("queue-visit-0"))
+        compose.onNode(hasText("Все упражнения") and hasAnyAncestor(hasTestTag("queue-visit-0"))).performClick()
+        waitForText(first.items.first().exercise.name)
+        compose.onNodeWithContentDescription("Схема и техника: ${first.items.first().exercise.name}").assertExists()
+        capture("queue-plan-320dp-font130")
+        compose.onNodeWithTag("tab-home").performClick()
+        waitForText(first.title)
+        compose.onNodeWithText("Начать").assertIsEnabled().performClick()
+        waitForText("Добавить упражнение")
         compose.onNodeWithText("Кто тренируется?").assertDoesNotExist()
         runBlocking(Dispatchers.IO) {
-            assertThat(container.database.workoutDao().getActiveOnce(1)?.id).isEqualTo(opened)
+            val session = container.database.workoutDao().getActiveOnce(1)!!
+            val plan = container.workoutRepository.observePlan(session.id).first()
+            assertThat(plan.map { it.exerciseId }).containsExactlyElementsIn(first.items.map { it.exercise.id }).inOrder()
             assertThat(container.database.workoutDao().getActiveOnce(friendId)).isNull()
-            assertThat(container.workoutRepository.observePlan(opened).first().single().targetReps).isEqualTo(8)
         }
     }
 
-    @Test fun guidedProgram_recordsActualResult_andAdvancesOnlyCurrentParticipant() {
+    @Test fun fullPlanFileShowsRecipientBeforeApplying_andAnotherFileCanFollowAnError() {
+        val context = ApplicationProvider.getApplicationContext<FitDiaryApp>()
+        val template = File(context.cacheDir, "template.json").apply { writeText("""{"format":"fitdiary-template/1"}""") }
+        val plan = File(context.cacheDir, "plan.json").apply { writeText(examplePlan().toString()) }
+        var selectedFile = template
+        val picker = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(selectedFile)))
+                }
+            }
+        }
+        render { CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) { AppRoot() } }
+        compose.onNodeWithTag("tab-plan").performClick()
+        compose.onNodeWithTag("queue-list").performScrollToNode(hasText("План из файла"))
+        compose.onNodeWithText("План из файла").performClick()
+        waitForText("Профиль · Даня")
+        compose.onNodeWithText("Выбрать файл").performClick()
+        waitForText("Выберите полный план в формате fitdiary-plan/1. Отдельный шаблон тренировки здесь загрузить нельзя.")
+        compose.onNodeWithText("Применить план").assertDoesNotExist()
+        selectedFile = plan
+        compose.onNodeWithText("Выбрать файл").performClick()
+        waitForText("Пример недели")
+        runBlocking(Dispatchers.IO) { assertThat(container.database.activityDao().getPlans(1)).isEmpty() }
+        compose.onNodeWithText("Применить план").performClick()
+        waitForText("План применён для профиля «Даня».")
+        compose.onNodeWithText("Готово").performClick()
+        runBlocking(Dispatchers.IO) {
+            assertThat(container.rollingWorkouts.observeUpcoming(1).first().first().title).isEqualTo("Пример силовой")
+            assertThat(container.database.activityDao().getPlans(friendId)).isEmpty()
+        }
+    }
+
+    @Test fun resumedLegacyGroup_recordsActualResult_andAdvancesOnlyCurrentParticipant() {
         val secondId = runBlocking(Dispatchers.IO) {
             val second = container.database.exerciseDao().insert(Exercise(name = "Тяга блока", muscleGroup = "Спина"))
-            container.templateRepository.create("День А", listOf(
+            val templateId = container.templateRepository.create("День А", listOf(
                 TemplatePlanItem(exerciseId, 3, 8, "Контролируйте движение"),
                 TemplatePlanItem(second, 2, 10),
             ), athleteId = 1)
+            container.templateRepository.startTemplate(templateId, listOf(1, friendId), athleteId = 1)
             second
         }
         render { AppRoot() }
-        waitForText("Программы")
-        compose.onNodeWithTag("tab-programs").performClick()
-        compose.onNodeWithTag("program-library").performScrollToNode(hasContentDescription("Начать по программе: День А"))
-        compose.onNode(hasText("День А") and hasClickAction()).performClick()
-        compose.onNodeWithTag("program-library").performScrollToNode(hasText("Вместе"))
-        compose.onNodeWithText("Вместе").performClick()
-        waitForText("Кто тренируется?")
-        compose.onNodeWithText("Миша").performClick()
-        compose.onNodeWithText("Тренироваться вместе").performClick()
+        waitForText("Продолжить")
+        compose.onNodeWithText("Продолжить").performClick()
         waitForText("Следующее: Жим лёжа")
         compose.onNodeWithText("План: 0 из 2").assertExists()
         capture("guided-workout-320dp-font130")
@@ -267,6 +288,37 @@ class WorkoutUiSmokeTest {
             assertThat(container.templateRepository.observeTemplates(friendId).first()).hasSize(1)
             assertThat(container.templateRepository.observeTemplates(1).first()).isEmpty()
             assertThat(container.profiles.activeId.value).isEqualTo(1)
+        }
+    }
+
+    @Test fun switchingPeopleInAQueuedGroupOpensEachPersonsPendingExercise() {
+        val (myFirst, friendFirst) = runBlocking(Dispatchers.IO) {
+            val previous = container.rollingWorkouts.start(listOf(friendId)).single()
+            val initial = container.workoutRepository.observePlan(previous.id).first().first()
+            container.workoutRepository.addSet(previous.id, initial.exerciseId, 25.0, 8)
+            container.workoutRepository.finishWorkout(previous.id, null)
+            val group = container.rollingWorkouts.start(listOf(1L, friendId))
+            val mine = container.workoutRepository.observePlan(group.first().id).first().first().exercise
+            val friend = container.workoutRepository.observePlan(group.last().id).first().first().exercise
+            assertThat(friend.id).isNotEqualTo(mine.id)
+            mine to friend
+        }
+        render { AppRoot() }
+        waitForText("Продолжить")
+        compose.onNodeWithText("Продолжить").performClick()
+        waitForText("Следующее: ${myFirst.name}")
+        compose.onNodeWithText("Следующее: ${myFirst.name}").performScrollTo().performClick()
+        waitForText("Подход для: Даня")
+        compose.onNodeWithText("Миша", substring = false).performScrollTo().performClick()
+        waitForText("Подход для: Миша")
+        waitForText(friendFirst.name)
+        compose.onNodeWithText("Записать · Миша").performScrollTo().performClick()
+        compose.waitUntil(10_000) {
+            compose.waitForIdle()
+            runBlocking(Dispatchers.IO) {
+                val friendIdNow = container.database.workoutDao().getActiveOnce(friendId)!!.id
+                container.database.workoutSetDao().getForWorkoutOnce(friendIdNow).singleOrNull()?.exerciseId == friendFirst.id
+            }
         }
     }
 

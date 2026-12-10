@@ -97,6 +97,11 @@ interface WorkoutDao {
     fun observeActive(athleteId: Long = 1L): Flow<Workout?>
     @Query("SELECT * FROM workouts WHERE athleteId = :athleteId AND endedAt IS NULL ORDER BY startedAt DESC LIMIT 1")
     suspend fun getActiveOnce(athleteId: Long = 1L): Workout?
+    @Query("""SELECT w.note FROM workouts w
+        WHERE w.athleteId = :athleteId AND w.kind = 'STRENGTH' AND w.endedAt IS NOT NULL
+          AND w.note GLOB :visitPattern AND EXISTS (SELECT 1 FROM workout_sets s WHERE s.workoutId = w.id)
+        ORDER BY w.id DESC LIMIT 1""")
+    suspend fun lastCompletedQueueVisit(athleteId: Long, visitPattern: String): String?
     @Query("SELECT * FROM workouts WHERE id = :id")
     fun observeById(id: Long): Flow<Workout?>
     @Query("SELECT * FROM workouts WHERE id = :id")
@@ -175,7 +180,7 @@ interface WorkoutDao {
 
     @Transaction
     suspend fun startGroup(athleteIds: List<Long>, now: Long, newGroupId: String,
-        kind: WorkoutKind = WorkoutKind.STRENGTH): List<Workout> {
+        kind: WorkoutKind = WorkoutKind.STRENGTH, copyInitiatorPlan: Boolean = true): List<Workout> {
         require(athleteIds.isNotEmpty()) { "Выберите участников" }
         if (athleteIds.size == 1) return listOf(startForAthlete(athleteIds.single(), now, kind = kind))
         // Earlier builds assigned a group UUID even to a solo session. Such a
@@ -195,6 +200,7 @@ interface WorkoutDao {
         }
         val existingActiveIds = athleteIds.mapNotNull { getActiveOnce(it)?.id }.toSet()
         val workouts = athleteIds.map { existingMembers[it] ?: startForAthlete(it, now, groupId, kind) }
+        if (!copyInitiatorPlan) return workouts
         val sourcePlan = getPlanOnce(workouts.first().id)
         workouts.drop(1).filter { it.id !in existingActiveIds && it.athleteId !in existingMembers }.forEach { newcomer ->
             sourcePlan.forEach { insertPlan(it.copy(workoutId = newcomer.id, completedAt = null, skippedAt = null)) }

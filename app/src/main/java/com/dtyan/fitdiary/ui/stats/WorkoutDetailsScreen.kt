@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.MonitorWeight
@@ -53,7 +52,6 @@ import com.dtyan.fitdiary.ui.common.EmptyState
 import com.dtyan.fitdiary.ui.common.ExerciseGuideThumb
 import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.FitButtonKind
-import com.dtyan.fitdiary.ui.common.FitButtonRow
 import com.dtyan.fitdiary.ui.common.FitSection
 import com.dtyan.fitdiary.ui.common.FitSectionScope
 import com.dtyan.fitdiary.ui.common.Format
@@ -69,7 +67,6 @@ fun WorkoutDetailsScreen(
     workoutId: Long,
     onBack: () -> Unit,
     onRepeatWorkout: ((Long) -> Unit)? = null,
-    onSaveTemplate: ((Long) -> Unit)? = null,
 ) = FitSectionScope(FitSection.STATS) {
     val container = LocalContext.current.appContainer
     val vm: WorkoutDetailsViewModel = viewModel(key = "workout_details_$workoutId") {
@@ -160,21 +157,11 @@ fun WorkoutDetailsScreen(
                     items(state.groups, key = { it.exerciseId }) { group ->
                         ExerciseGroupCard(group)
                     }
-                    if ((onSaveTemplate != null || onRepeatWorkout != null) && state.groups.isNotEmpty()) item(key = "actions") {
+                    if (onRepeatWorkout != null && state.groups.isNotEmpty()) item(key = "actions") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FitButtonRow(
-                                first = { m ->
-                                    if (onRepeatWorkout != null) FitButton(if (state.busy) "Готовим…" else "Повторить список упражнений",
-                                        { vm.repeatWorkout(onRepeatWorkout) }, m, kind = FitButtonKind.Tonal,
-                                        icon = Icons.Rounded.Replay, enabled = !state.busy, section = FitSection.WORKOUT)
-                                },
-                                second = { m ->
-                                    if (onSaveTemplate != null) FitButton("Сохранить как программу", { onSaveTemplate(workoutId) }, m,
-                                        kind = FitButtonKind.Outlined, icon = Icons.Rounded.Bookmarks, enabled = !state.busy,
-                                        section = FitSection.WORKOUT)
-                                },
-                                minWidthForRow = 360.dp,
-                            )
+                            FitButton(if (state.busy) "Готовим…" else "Повторить список упражнений",
+                                { vm.repeatWorkout(onRepeatWorkout) }, Modifier.fillMaxWidth(), kind = FitButtonKind.Tonal,
+                                icon = Icons.Rounded.Replay, enabled = !state.busy, section = FitSection.WORKOUT)
                             Text("Повтор создаёт новую тренировку с теми же упражнениями. Подходы и веса не копируются.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

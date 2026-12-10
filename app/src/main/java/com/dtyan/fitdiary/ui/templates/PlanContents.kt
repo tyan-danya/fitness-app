@@ -69,7 +69,7 @@ internal fun PlanContents(
             IconBadge(Icons.Rounded.CalendarMonth)
             Column(Modifier.weight(1f)) {
                 Text(plan.name, style = MaterialTheme.typography.titleMedium)
-                Text("${plan.templates.size} силовых программ · ${plan.activities.size} видов активности",
+                Text("Силовых занятий: ${plan.templates.size} · ${plan.activities.size} видов активности",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -82,30 +82,10 @@ internal fun PlanContents(
                     kind = FitButtonKind.Plain, compact = true, icon = Icons.Rounded.SwapVert, enabled = enabled)
             }
         }
-        FitButton(if (expanded) "Свернуть план" else "Вся неделя и рекомендации", { expanded = !expanded },
+        FitButton(if (expanded) "Свернуть план" else if (preview) "Посмотреть занятия и цели" else "Вся неделя и рекомендации", { expanded = !expanded },
             kind = FitButtonKind.Plain, compact = true, icon = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore)
         if (expanded) {
             Text(plan.overview)
-            plan.week.forEach { day ->
-                val isToday = day.dayOfWeek == todayNumber
-                val name = WEEKDAYS[day.dayOfWeek - 1]
-                FitCard(
-                    shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(12.dp), spacing = 4.dp,
-                    color = if (isToday) colors.container else MaterialTheme.colorScheme.surfaceContainer,
-                    contentColor = if (isToday) colors.onContainer else MaterialTheme.colorScheme.onSurface,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        if (isToday) StatusPill("Сегодня", icon = Icons.Rounded.Today,
-                            container = colors.accent, contentColor = colors.onAccent)
-                        if (swap != null) OverflowMenu(buildList {
-                            if (!isToday) add(MenuAction("Сделать сегодняшним", Icons.Rounded.Today) { swap(day.dayOfWeek, todayNumber) })
-                            add(MenuAction("Поменять с…", Icons.Rounded.SwapVert) { swapForToday = false; swapAnchor = day.dayOfWeek })
-                        }, contentDescription = "Перенести день: $name", enabled = enabled)
-                    }
-                    DayLines(day)
-                }
-            }
             if (shift != null) {
                 FitButtonRow(
                     first = { m -> FitButton("На день раньше", { shift(-1) }, m, kind = FitButtonKind.Outlined,
@@ -117,8 +97,8 @@ internal fun PlanContents(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (preview) {
-                plan.templates.forEach { template ->
-                    Text(template.name, style = MaterialTheme.typography.titleMedium)
+                plan.templates.forEachIndexed { index, template ->
+                    Text("Занятие ${index + 1} · ${template.name}", style = MaterialTheme.typography.titleMedium)
                     template.exercises.forEach { exercise ->
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             ExerciseGuideThumb(ExerciseGuides.resolve(exercise.name, exercise.equipment), displayName = exercise.name)
@@ -142,6 +122,26 @@ internal fun PlanContents(
                     activity.weeklyScheduleNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
+            plan.week.forEach { day ->
+                val isToday = day.dayOfWeek == todayNumber
+                val name = WEEKDAYS[day.dayOfWeek - 1]
+                FitCard(
+                    shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(12.dp), spacing = 4.dp,
+                    color = if (isToday) colors.container else MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = if (isToday) colors.onContainer else MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        if (isToday) StatusPill("Сегодня", icon = Icons.Rounded.Today,
+                            container = colors.accent, contentColor = colors.onAccent)
+                        if (swap != null) OverflowMenu(buildList {
+                            if (!isToday) add(MenuAction("Сделать сегодняшним", Icons.Rounded.Today) { swap(day.dayOfWeek, todayNumber) })
+                            add(MenuAction("Поменять с…", Icons.Rounded.SwapVert) { swapForToday = false; swapAnchor = day.dayOfWeek })
+                        }, contentDescription = "Перенести день: $name", enabled = enabled)
+                    }
+                    DayLines(day, showStrength = !preview || plan.templates.isEmpty())
+                }
+            }
             plan.sources.forEach { source ->
                 FitButton(source.title, { runCatching { links.openUri(source.url) } }, kind = FitButtonKind.Plain, compact = true)
             }
@@ -155,9 +155,9 @@ internal fun PlanContents(
 }
 
 @Composable
-private fun DayLines(day: PlanDay) {
+private fun DayLines(day: PlanDay, showStrength: Boolean = true) {
     Text("Утро: ${day.morning}")
-    Text("Силовая: ${day.strength}")
+    if (showStrength) Text("Силовая: ${day.strength}")
     Text("Дома: ${day.home}")
 }
 

@@ -14,6 +14,7 @@ data class PlanBundlePreview(
     val week: List<PlanDay>, val templates: List<TemplateImportPreview>,
     val activities: List<PlanActivity>, val sources: List<PlanSource>,
     val documentJson: String,
+    val sequentialStrength: Boolean = false,
 )
 
 /** Portable plans contain instructions and targets only. Import cannot create performed activity. */
@@ -27,7 +28,7 @@ object PlanBundleExchange {
         require(text.toByteArray(Charsets.UTF_8).size <= TemplateExchange.MAX_BYTES) { "Файл плана больше 512 КиБ" }
         val root = runCatching { Json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObject }
             .getOrElse { throw IllegalArgumentException("Некорректный JSON плана") }
-        root.fields(setOf("format", "key", "name", "overview", "week", "templates", "activities", "sources"))
+        root.fields(setOf("format", "key", "name", "overview", "week", "templates", "activities", "sources", "strengthMode"))
         require(root.text("format") == FORMAT) { "Неизвестный формат плана" }
         val key = root.text("key").also { require(Regex("[a-z0-9][a-z0-9_-]{0,79}").matches(it)) { "Некорректный ключ плана" } }
         val name = root.text("name", 120)
@@ -79,7 +80,11 @@ object PlanBundleExchange {
             require(uri?.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawUserInfo == null) { "Источник должен быть HTTPS-ссылкой" }
             PlanSource(source.text("title", 200), url)
         }
-        return PlanBundlePreview(key, name, overview, week, templates, activities, sources, root.toString())
+        val sequential = "strengthMode" in root
+        if (sequential) require(root.text("strengthMode") == "sequence" && templates.isNotEmpty()) {
+            "Для последовательного плана нужен список силовых занятий"
+        }
+        return PlanBundlePreview(key, name, overview, week, templates, activities, sources, root.toString(), sequential)
     }
 
     private fun JsonElement.objectValue() = this as? JsonObject ?: error("Ожидается объект")

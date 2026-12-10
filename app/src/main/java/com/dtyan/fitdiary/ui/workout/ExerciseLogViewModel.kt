@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.dtyan.fitdiary.data.db.Exercise
 import com.dtyan.fitdiary.data.db.WorkoutSet
 import com.dtyan.fitdiary.data.repo.ExerciseRepository
-import com.dtyan.fitdiary.data.repo.TemplateRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
 import com.dtyan.fitdiary.domain.ManualStepRegistry
 import com.dtyan.fitdiary.domain.WeightSteps
@@ -51,7 +50,6 @@ class ExerciseLogViewModel(
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val manualSteps: ManualStepRegistry? = null,
     /** Программы участника: после «Не нравится» в них тоже предлагается замена. */
-    private val templates: TemplateRepository? = null,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(ExerciseLogUiState())
     val uiState: StateFlow<ExerciseLogUiState> = _uiState.asStateFlow()
@@ -182,7 +180,7 @@ class ExerciseLogViewModel(
     }
     /**
      * Ставит или снимает «Не нравится». После новой отметки [onMarked] узнаёт, есть ли где заменить
-     * упражнение: в невыполненном плане этой тренировки или в программах участника.
+     * упражнение в этом занятии.
      */
     fun toggleDislike(onMarked: (canReplace: Boolean) -> Unit = {}) {
         val next = !disliked.value
@@ -193,7 +191,7 @@ class ExerciseLogViewModel(
                 if (next) {
                     val inPlan = workoutRepository.observePlan(workoutId).first()
                         .any { it.exercise.id == exerciseId && it.completedAt == null }
-                    onMarked(inPlan || templates?.templatesWithExercise(exerciseId, owner)?.isNotEmpty() == true)
+                    onMarked(inPlan)
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { _uiState.update { it.copy(error = "Не удалось изменить отметку. Попробуйте ещё раз.") } }

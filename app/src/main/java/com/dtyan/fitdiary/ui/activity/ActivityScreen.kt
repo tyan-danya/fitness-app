@@ -307,8 +307,8 @@ fun ActivityScreen(onBack: () -> Unit, onOpenPrograms: (() -> Unit)? = null, ini
                 onOpenPrograms?.let { open ->
                     item("programs") {
                         FitCard(contentPadding = PaddingValues(8.dp)) {
-                            NavRow("Мои программы и расписание", Icons.AutoMirrored.Rounded.ListAlt, onClick = open,
-                                subtitle = "План недели, силовые программы и цели")
+                            NavRow("План тренировок", Icons.AutoMirrored.Rounded.ListAlt, onClick = open,
+                                subtitle = "Следующая силовая и порядок занятий")
                         }
                     }
                 }

@@ -55,7 +55,12 @@ fun AccountPlansDialog(sync: DiarySync, onOpenSync: () -> Unit, onDismiss: () ->
     val profiles by container.profiles.allProfiles.collectAsStateWithLifecycle(emptyList())
     val plans = remember(container) { PlanBundleRepository(container.database, container.templateRepository, container.activityRepository) }
     val schedules by remember(ownerId) { plans.observePlans(ownerId) }.collectAsStateWithLifecycle(emptyList())
-    val imported = remember(schedules) { schedules.map { it.planKey }.toSet() }
+    val imported = remember(schedules) {
+        schedules.filter { row ->
+            val stored = runCatching { com.dtyan.fitdiary.export.PlanBundleExchange.parse(row.documentJson) }.getOrNull()
+            stored != null && (stored.sequentialStrength || stored.templates.isEmpty())
+        }.mapTo(mutableSetOf()) { it.planKey }
+    }
     val deliveries by rememberAccountPlanCards(sync)
     val importer = remember(container, sync) {
         AccountPlanImporter(container.database, plans, sync.store, { container.settings.diaryId }, { container.profiles.activeId.value })
@@ -72,7 +77,7 @@ fun AccountPlansDialog(sync: DiarySync, onOpenSync: () -> Unit, onDismiss: () ->
             Text("Учётная запись: ${status.username}")
             PlanCheckStatus(sync, status, onOpenSync)
             Text("Полученные программы", style = MaterialTheme.typography.titleMedium)
-            Text("Добавьте программу в выбранный профиль. Существующие цели с теми же ключами обновятся.", style = MaterialTheme.typography.bodySmall)
+            Text("При применении нового плана силовые занятия выстроятся по порядку. Цели домашней активности обновятся для выбранного профиля.", style = MaterialTheme.typography.bodySmall)
             if (deliveries.cards.isEmpty()) Text("Пока нет полученных программ. Новые планы появятся после автоматической проверки.")
             if (deliveries.truncated) Text("Показаны последние сохранённые предложения (до 100, не более 8 МиБ). Для более старого плана попросите повторную доставку.", style = MaterialTheme.typography.bodySmall)
             deliveries.cards.forEach { item ->
@@ -103,8 +108,8 @@ fun AccountPlansDialog(sync: DiarySync, onOpenSync: () -> Unit, onDismiss: () ->
                                 (status.snapshotSha256 != null && source != status.snapshotSha256)) {
                                 Text("После подготовки плана дневник изменился. Проверьте рекомендации перед загрузкой.", style = MaterialTheme.typography.bodySmall)
                             }
-                            if (reason == null && delivery.plan.key in imported) Text("В моих программах", style = MaterialTheme.typography.labelLarge)
-                            else FitButton(if (applyingId == id) "Добавляем…" else "Добавить в мои программы", {
+                            if (reason == null && delivery.plan.key in imported) Text("План сохранён", style = MaterialTheme.typography.labelLarge)
+                            else FitButton(if (applyingId == id) "Применяем…" else "Применить план", {
                                 val captured = sync.store.session()
                                 if (captured == null) failure = "Войдите в учётную запись заново"
                                 else if (applyingId == null) {

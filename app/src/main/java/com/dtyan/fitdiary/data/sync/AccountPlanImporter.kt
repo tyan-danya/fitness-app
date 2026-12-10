@@ -34,7 +34,7 @@ class AccountPlanImporter(
         return database.withTransaction {
             guard()
             currentCoroutineContext().ensureActive()
-            val added = plans.importPlan(delivery.plan, delivery.athleteId)
+            val added = plans.applyToQueue(delivery.plan, delivery.athleteId)
             // Throwing here rolls back every nested template/activity write too.
             guard()
             currentCoroutineContext().ensureActive()

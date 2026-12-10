@@ -178,6 +178,21 @@ object ExerciseArtwork {
             licenseUrl = "https://creativecommons.org/licenses/by-sa/4.0/",
             caption = "Положение штанги над телом; движение выполняется преимущественно в локтях.",
         ),
+        "machine_triceps_extension" to ExerciseArt(
+            frames = listOf(R.drawable.exercise_machine_triceps_extension_1),
+            credit = "ФитДневник · иллюстрация создана с помощью ИИ",
+            sourceUrl = "",
+            licenseUrl = "",
+            caption = "Схема станции с опорами под плечи и поворотными рукоятями. Настройки зависят от модели.",
+            darkBackground = false,
+        ),
+        "seated_dip_press" to ExerciseArt(
+            frames = listOf(R.drawable.exercise_seated_dip_press_1),
+            credit = "Everkinetic; Bryl Lim / Workout Guide · CC BY-SA 4.0",
+            sourceUrl = "https://github.com/bryllim/workout-guide/tree/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/assisted-dip",
+            licenseUrl = "https://creativecommons.org/licenses/by-sa/4.0/",
+            caption = "Жим вниз сидя. Руки нажимают на боковые рукояти.",
+        ),
         "triceps_pushdown" to ExerciseArt(
             frames = listOf(R.drawable.exercise_triceps_pushdown_1),
             credit = "Everkinetic; Bryl Lim / Workout Guide · CC BY-SA 4.0",

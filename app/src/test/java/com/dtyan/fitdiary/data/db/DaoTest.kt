@@ -48,6 +48,18 @@ class DaoTest {
         db.close()
     }
 
+    @Test fun rollingSeedReusesArchivedAndImportedAliasesAcrossRepeatedUpgrades() = runTest {
+        val personal = Exercise(name = "Разгибание рук сидя в тренажере", muscleGroup = "Трицепс",
+            equipment = "Тренажёр", isCustom = true, isArchived = true)
+        val id = exerciseDao.insert(personal)
+        repeat(2) { ExerciseSeed.addRollingExercises(db.openHelper.writableDatabase) }
+        val all = exerciseDao.getAllOnce()
+        assertThat(all).hasSize(9)
+        assertThat(all.single { it.id == id }).isEqualTo(personal.copy(id = id))
+        assertThat(all.none { it.name == "Разгибание рук в тренажёре сидя" }).isTrue()
+        assertThat(all.count { it.name == "Жим вниз в тренажёре сидя" }).isEqualTo(1)
+    }
+
     // ---------- Хелперы ----------
 
     private suspend fun newExercise(name: String, group: String = "Грудь"): Long =

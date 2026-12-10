@@ -9,6 +9,7 @@ import com.dtyan.fitdiary.data.db.Athlete
 import com.dtyan.fitdiary.data.repo.ExerciseRepository
 import com.dtyan.fitdiary.data.repo.MeasurementRepository
 import com.dtyan.fitdiary.data.repo.NutritionRepository
+import com.dtyan.fitdiary.data.repo.RollingWorkoutRepository
 import com.dtyan.fitdiary.data.repo.StatsRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
 import com.dtyan.fitdiary.domain.MeasurementType
@@ -104,7 +105,8 @@ class OwnershipRaceViewModelTest {
     @Test
     fun queuedSoloWorkoutStartKeepsClickOwner() = runTest {
         profiles()
-        val vm = HomeViewModel(workouts, stats)
+        exercises.addCustom("Жим ногами", "Ноги", "Тренажёр")
+        val vm = HomeViewModel(workouts, stats, RollingWorkoutRepository(db))
         var opened: Long? = null
         vm.startWorkout { opened = it }
         active.value = 2L

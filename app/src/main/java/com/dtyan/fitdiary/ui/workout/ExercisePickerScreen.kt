@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -56,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,7 +89,7 @@ private const val EQUIPMENT_ALL = "Все"
 
 /**
  * Каталог упражнений. С [replaceExerciseId] он подбирает замену: сверху похожие, а выбор
- * подтверждается — где заменить (эта тренировка, программы участника). [onReplaced] получает
+ * подтверждается для выбранного занятия. [onReplaced] получает
  * новое упражнение, если оно встало в тренировку.
  */
 @Composable
@@ -105,7 +103,7 @@ fun ExercisePickerScreen(
     val container = LocalContext.current.appContainer
     val vm: ExercisePickerViewModel = viewModel(key = "exercise_picker_${workoutId}_${replaceExerciseId ?: 0}") {
         ExercisePickerViewModel(container.exerciseRepository, workoutId, container.workoutRepository,
-            replaceExerciseId, container.templateRepository)
+            replaceExerciseId, container.templateRepository, container.settings)
     }
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -121,7 +119,7 @@ fun ExercisePickerScreen(
     var chooseError by remember { mutableStateOf<String?>(null) }
     fun choose(exerciseId: Long) {
         if (replaceExerciseId != null) {
-            // Подтверждение покажет, где заменить; сам выбор ничего не меняет.
+            // Показываем имя замены до изменения занятия.
             scope.launch { replacement = container.exerciseRepository.getById(exerciseId) }
             return
         }
@@ -294,9 +292,9 @@ fun ExercisePickerScreen(
     replacement?.let { chosen ->
         ReplaceConfirmDialog(targets, chosen,
             onDismiss = { replacement = null },
-            onConfirm = { inWorkout, templateIds ->
+            onConfirm = {
                 replacement = null
-                vm.replace(chosen.id, inWorkout, templateIds, onReplaced)
+                vm.replace(chosen.id, onReplaced)
             })
     }
 
@@ -317,53 +315,22 @@ fun ExercisePickerScreen(
     }
 }
 
-/**
- * Где заменить: эта тренировка и программы участника, где стоит упражнение. По умолчанию — везде;
- * подходы и повторы остаются прежними.
- */
 @Composable
 private fun ReplaceConfirmDialog(
     targets: ReplaceTargets,
     chosen: Exercise,
     onDismiss: () -> Unit,
-    onConfirm: (inWorkout: Boolean, templateIds: List<Long>) -> Unit,
+    onConfirm: () -> Unit,
 ) {
-    var inWorkout by rememberSaveable(chosen.id, targets.loaded) { mutableStateOf(targets.inWorkout) }
-    var templateIds by rememberSaveable(chosen.id, targets.loaded) { mutableStateOf(targets.templates.map { it.id }) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    AlertDialog(onDismissRequest = onDismiss,
         title = { Text("Заменить на «${chosen.name}»?") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Вместо «${targets.exercise?.name.orEmpty()}». Подходы и повторы останутся прежними.")
-                if (!targets.inWorkout && targets.templates.isEmpty()) {
-                    Text("Упражнения нет ни в плане этой тренировки, ни в программах.", color = MaterialTheme.colorScheme.error)
-                }
-                if (targets.inWorkout) CheckRow("В этой тренировке", inWorkout) { inWorkout = it }
-                targets.templates.forEach { template ->
-                    CheckRow("В программе «${template.name}»", template.id in templateIds) { checked ->
-                        templateIds = if (checked) templateIds + template.id else templateIds - template.id
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(inWorkout && targets.inWorkout, templateIds) },
-                enabled = (inWorkout && targets.inWorkout) || templateIds.isNotEmpty()) { Text("Заменить") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
-    )
-}
-
-@Composable
-private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Checkbox) { onChange(!checked) }.heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(checked = checked, onCheckedChange = onChange)
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-    }
+        text = { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("В этой тренировке")
+            Text("Вместо «${targets.exercise?.name.orEmpty()}». Записанные подходы сохранятся.")
+            if (targets.loaded && !targets.inWorkout) Text("Упражнение уже закрыто или удалено.")
+        } },
+        confirmButton = { TextButton(onClick = onConfirm, enabled = targets.inWorkout) { Text("Заменить") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } })
 }
 
 @Composable

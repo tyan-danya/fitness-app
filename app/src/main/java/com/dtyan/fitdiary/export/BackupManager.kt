@@ -11,6 +11,7 @@ import androidx.room.withTransaction
 import com.dtyan.fitdiary.data.SettingsStore
 import com.dtyan.fitdiary.data.MealMediaStore
 import com.dtyan.fitdiary.data.db.AppDatabase
+import com.dtyan.fitdiary.data.db.ExerciseSeed
 import com.dtyan.fitdiary.data.repo.ActivityDefinitionInput
 import com.dtyan.fitdiary.data.repo.ActivityEntryInput
 import com.dtyan.fitdiary.data.repo.ActivityRepository
@@ -247,6 +248,7 @@ class BackupManager(
                             sql.execSQL("INSERT INTO `$table` (${columns.joinToString { "`$it`" }}) VALUES (${columns.joinToString { "?" }})", values)
                         }
                     }
+                    ExerciseSeed.addRollingExercises(sql)
                     sql.query("PRAGMA foreign_key_check").use { require(!it.moveToFirst()) { "Нарушены связи дневника" } }
                     settingsAttempted = true
                     settings.restoreSafeSettings(preview.document["settings"]!!.toString())

@@ -172,7 +172,7 @@ class SkipDislikeReplaceUiTest {
         compose.onAllNodes(isDialog()).assertCountEquals(0)
     }
 
-    @Test fun replacementPickerPutsSimilarFirstAndReplacesInWorkoutAndProgram() {
+    @Test fun replacementChangesThisSessionAndPreservesLegacyProgram() {
         val workoutId = startProgram()
         runBlocking(Dispatchers.IO) { container.exerciseRepository.setDisliked(bench, true, 1) }
         var result: Long? = -1L
@@ -186,7 +186,7 @@ class SkipDislikeReplaceUiTest {
         compose.onAllNodesWithText("Сгибание ног лёжа").onFirst().performClick()
         waitFor(hasText("Заменить на «Сгибание ног лёжа»?"))
         compose.onNodeWithText("В этой тренировке").assertExists()
-        compose.onNodeWithText("В программе «B — тяга и лёгкие ноги»").assertExists()
+        compose.onNodeWithText("В программе «B — тяга и лёгкие ноги»").assertDoesNotExist()
         capture("replace-confirm-320dp-font130")
         compose.onNodeWithText("Заменить", substring = false).performClick()
 
@@ -197,8 +197,8 @@ class SkipDislikeReplaceUiTest {
         assertThat(replaced.last().targetReps).isEqualTo(10)
         runBlocking(Dispatchers.IO) {
             val items = container.templateRepository.getTemplate(programB, 1)!!.items
-            assertThat(items.map { it.exercise.id }).containsExactly(row, bench, legCurl).inOrder()
-            assertThat(items.last().note).isEqualTo("Вместо «Ягодичный мост без веса».")
+            assertThat(items.map { it.exercise.id }).containsExactly(row, bench, bridge).inOrder()
+            assertThat(items.last().note).isEqualTo("Лёжа на спине")
         }
     }
 

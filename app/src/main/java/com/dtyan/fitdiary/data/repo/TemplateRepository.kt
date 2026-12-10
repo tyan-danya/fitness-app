@@ -284,7 +284,7 @@ class TemplateRepository(
         }
 
         private fun clean(value: String): String = value.trim().replace(Regex("\\s+"), " ")
-        private fun identity(name: String, muscleGroup: String, equipment: String): List<String> =
+        internal fun identity(name: String, muscleGroup: String, equipment: String): List<String> =
             listOf(name, muscleGroup, equipment).map { clean(it).lowercase(Locale.ROOT) }
     }
 }

@@ -2,6 +2,7 @@ package com.dtyan.fitdiary.data.repo
 
 import androidx.room.withTransaction
 import com.dtyan.fitdiary.data.db.ActivityPlan
+import com.dtyan.fitdiary.data.db.Exercise
 import com.dtyan.fitdiary.data.db.AppDatabase
 import com.dtyan.fitdiary.domain.ActivityKind
 import com.dtyan.fitdiary.domain.ActivityMetric
@@ -25,6 +26,28 @@ class PlanBundleRepository(
 ) {
     fun observePlans(athleteId: Long): Flow<List<ActivityPlan>> = database.activityDao().observePlans(athleteId)
 
+    /** A newly accepted strength package uses its session order, including packages sent by older clients. */
+    suspend fun applyToQueue(preview: PlanBundlePreview, athleteId: Long): Boolean {
+        val original = PlanBundleExchange.parse(preview.documentJson)
+        if (original.templates.isEmpty() || original.sequentialStrength) return importPlan(original, athleteId)
+        val source = Json.parseToJsonElement(original.documentJson).jsonObject
+        val queue = PlanBundleExchange.parse(JsonObject(source + ("strengthMode" to JsonPrimitive("sequence"))).toString())
+        return database.withTransaction {
+            val dao = database.activityDao()
+            val saved = dao.getPlanByKey(original.key, athleteId)
+            if (saved != null && Json.parseToJsonElement(saved.documentJson) == source) {
+                require(database.workoutDao().availableAthlete(athleteId) == 1) { "Профиль не найден или скрыт" }
+                registerQueueExercises(queue)
+                // No result references a plan row. Reinserting moves the explicitly accepted revision
+                // ahead of earlier plans without touching adjusted home goals or historical workouts.
+                dao.deletePlan(saved.id, athleteId)
+                dao.insertPlan(saved.copy(id = 0, documentJson = queue.documentJson))
+                return@withTransaction true
+            }
+            importPlan(queue, athleteId)
+        }
+    }
+
     /** False means the exact same plan was already imported and no data was changed. */
     suspend fun importPlan(preview: PlanBundlePreview, athleteId: Long): Boolean {
         // Treat even an in-memory preview as untrusted at the write boundary.
@@ -38,11 +61,13 @@ class PlanBundleRepository(
                 }
                 return@withTransaction false
             }
-            val existingNames = database.openHelper.readableDatabase.query(
-                "SELECT name FROM workout_templates WHERE athleteId = ?", arrayOf<Any>(athleteId),
-            ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0).lowercase()) } }
-            require(plan.templates.none { it.name.lowercase() in existingNames }) {
-                "Программа с таким названием уже существует. Переименуйте её перед импортом нового плана."
+            if (!plan.sequentialStrength) {
+                val existingNames = database.openHelper.readableDatabase.query(
+                    "SELECT name FROM workout_templates WHERE athleteId = ?", arrayOf<Any>(athleteId),
+                ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0).lowercase()) } }
+                require(plan.templates.none { it.name.lowercase() in existingNames }) {
+                    "Программа с таким названием уже существует. Переименуйте её перед импортом нового плана."
+                }
             }
             plan.activities.forEachIndexed { position, activity ->
                 activities.upsertDefinition(ActivityDefinitionInput(
@@ -52,11 +77,22 @@ class PlanBundleRepository(
                     sortOrder = position,
                 ), athleteId)
             }
-            plan.templates.asReversed().forEach { templates.importTemplate(it.name, it.exercises, athleteId) }
+            if (plan.sequentialStrength) registerQueueExercises(plan)
+            else plan.templates.asReversed().forEach { templates.importTemplate(it.name, it.exercises, athleteId) }
             database.activityDao().insertPlan(ActivityPlan(
                 athleteId = athleteId, planKey = plan.key, name = plan.name, documentJson = plan.documentJson,
             ))
             true
+        }
+    }
+
+    private suspend fun registerQueueExercises(plan: PlanBundlePreview) {
+        val dao = database.exerciseDao()
+        val known = dao.getAllOnce().mapTo(hashSetOf()) { TemplateRepository.identity(it.name, it.muscleGroup, it.equipment) }
+        for (session in plan.templates) for (row in session.exercises) {
+            if (known.add(TemplateRepository.identity(row.name, row.muscleGroup, row.equipment))) {
+                dao.insert(Exercise(name = row.name, muscleGroup = row.muscleGroup, equipment = row.equipment, isCustom = true))
+            }
         }
     }
 

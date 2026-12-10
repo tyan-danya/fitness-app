@@ -1,11 +1,24 @@
 package com.dtyan.fitdiary.data.db
 
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.dtyan.fitdiary.domain.ExerciseGuides
 
 /** Стартовый каталог упражнений: (название, группа мышц, вид оборудования). */
 object ExerciseSeed {
 
     data class SeedExercise(val name: String, val muscleGroup: String, val equipment: String)
+
+    private val rollingExercises = listOf(
+        SeedExercise("Разгибание рук в тренажёре сидя", "Трицепс", "Тренажёр"),
+        SeedExercise("Жим вниз в тренажёре сидя", "Трицепс", "Тренажёр"),
+        SeedExercise("Сгибание ног сидя", "Ноги", "Тренажёр"),
+        SeedExercise("Сгибание рук в тренажёре", "Бицепс", "Тренажёр"),
+        SeedExercise("Махи в стороны в тренажёре", "Плечи", "Тренажёр"),
+        SeedExercise("Ягодичный мост без веса", "Ноги", "Своё тело"),
+        SeedExercise("Подъём на носки с опорой", "Ноги", "Своё тело"),
+        SeedExercise("Брусья с противовесом", "Трицепс", "Тренажёр"),
+        SeedExercise("Отжимания — узкая постановка", "Трицепс", "Своё тело"),
+    )
 
     val EXERCISES: List<SeedExercise> = listOf(
         SeedExercise("Жим штанги лёжа", "Грудь", "Штанга"),
@@ -34,7 +47,7 @@ object ExerciseSeed {
         SeedExercise("Разгибание рук на блоке", "Трицепс", "Блок"),
         SeedExercise("Скручивания", "Пресс", "Своё тело"),
         SeedExercise("Подъём ног в висе", "Пресс", "Своё тело"),
-    )
+    ) + rollingExercises
 
     /** Порядок групп для интерфейса выбора. */
     val MUSCLE_GROUPS: List<String> =
@@ -45,13 +58,31 @@ object ExerciseSeed {
         listOf("Тренажёр", "Штанга", "Гантели", "Блок", "Своё тело", "Другое")
 
     fun seed(db: SupportSQLiteDatabase) {
-        EXERCISES.forEach { e ->
-            db.execSQL(
-                "INSERT INTO exercises (name, muscleGroup, equipment, isCustom, isArchived) VALUES (?, ?, ?, 0, 0)",
-                arrayOf(e.name, e.muscleGroup, e.equipment),
-            )
+        EXERCISES.forEach { insert(db, it) }
+    }
+
+    /** Upgrade/restore older catalogues without reactivating or duplicating local machines. */
+    fun addRollingExercises(db: SupportSQLiteDatabase) {
+        db.beginTransaction()
+        try {
+            val existing = mutableSetOf<String?>()
+            db.query("SELECT name, equipment FROM exercises").use { rows ->
+                while (rows.moveToNext()) existing += ExerciseGuides.movementKey(rows.getString(0), rows.getString(1))
+            }
+            rollingExercises.forEach { exercise ->
+                if (ExerciseGuides.movementKey(exercise.name, exercise.equipment) !in existing) insert(db, exercise)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
+
+    private fun insert(db: SupportSQLiteDatabase, exercise: SeedExercise) =
+        db.execSQL(
+            "INSERT INTO exercises (name, muscleGroup, equipment, isCustom, isArchived) VALUES (?, ?, ?, 0, 0)",
+            arrayOf(exercise.name, exercise.muscleGroup, exercise.equipment),
+        )
 
     /** Backfill вида оборудования для предзаполненных упражнений при миграции 1→2. */
     fun backfillEquipment(db: SupportSQLiteDatabase) {

@@ -23,8 +23,8 @@ class ExerciseGuidesTest {
             assertThat(guide.sources).isNotEmpty()
             guide.key
         }
-        assertThat(keys).hasSize(26)
-        assertThat(keys.distinct()).hasSize(26)
+        assertThat(keys).hasSize(35)
+        assertThat(keys.distinct()).hasSize(keys.size)
     }
 
     @Test fun exactPlanMovementsAndConservativeAliasesStaySeparate() {
@@ -128,8 +128,8 @@ class ExerciseGuidesTest {
     }
 
     @Test fun catalogKeysAndSourceLinksAreSuitableForOfflineArtworkAndExternalLinks() {
-        assertThat(ExerciseGuides.all).hasSize(46)
-        assertThat(ExerciseGuides.all.map { it.key }.distinct()).hasSize(46)
+        assertThat(ExerciseGuides.all).hasSize(48)
+        assertThat(ExerciseGuides.all.map { it.key }.distinct()).hasSize(ExerciseGuides.all.size)
         ExerciseGuides.all.forEach { guide ->
             assertThat(guide.key.matches(Regex("[a-z][a-z0-9_]*"))).isTrue()
             assertThat(guide.equipmentTitle).isNotEmpty()

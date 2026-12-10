@@ -16,7 +16,7 @@ Per-file source URL, author, SHA-256 and origin: `app/src/main/assets/licenses/e
 
 Each selected frame was visually inspected against its mapped exercise. Neutral images are not labelled as obligatory start/end positions. A single frame can contain more than one pose. Exact hand placement, direction, or machine mismatch was not accepted on the strength of an upstream filename alone.
 
-Rejected upstream mappings: `lat-pulldown` shows a behind-neck variation; `assisted-dip` shows a seated dip press; `reverse-pec-deck` faces away from the machine; `dead-bug` has an unsuitable head/limb depiction; `crunch` and `bench-dip` elevate the feet instead of the guide's feet-on-floor variants. The small `lying-leg-curl` diagram was replaced by a clearer side view with an identifiable roller and machine frame. These upstream files are not bundled. The front pulldown uses the upper position of `wide-grip-lat-pulldown`; other gaps use separately reviewed generated illustrations.
+The `assisted-dip` frame depicts a seated dip press and appears in the seated press guide. The assisted parallel-bar dip guide has its own illustration. Rejected upstream mappings include the behind-neck `lat-pulldown`, forward-facing `reverse-pec-deck`, `dead-bug` with unsuitable limb positions, and `crunch` and `bench-dip` with feet on a bench. The small `lying-leg-curl` diagram was replaced by a clearer side view with an identifiable roller and machine frame. The front pulldown uses the upper position of `wide-grip-lat-pulldown`.
 
 ## Mappings
 
@@ -46,6 +46,8 @@ Rejected upstream mappings: `lat-pulldown` shows a behind-neck variation; `assis
 | `hammer_curl` | `hammer-curl` | 1 |  |
 | `lying_triceps_extension` | `skull-crusher` | 1 | Положение штанги над телом; движение выполняется преимущественно в локтях. |
 | `triceps_pushdown` | `tricep-pushdown` | 1 | Пример с прямой рукоятью верхнего блока. |
+| `machine_triceps_extension` | generated | 1 | Сиденье, опоры под плечи и поворотные рукояти. |
+| `seated_dip_press` | `assisted-dip` | 1 | Жим вниз на боковые рукояти сидя. |
 | `machine_biceps_curl` | `preacher-curl` | 1 | Пример бицепс-тренажёра с опорой под плечи; расположение рукояток зависит от модели. |
 | `hanging_leg_raise` | `hanging-leg-raise` | 1 | На рисунке колени немного согнуты; амплитуда и вариант выбираются по контролю движения. |
 | `supported_calf_raise` | `calf-raise` | 1 | Лёгкая опора руками для равновесия, без дополнительного веса. |

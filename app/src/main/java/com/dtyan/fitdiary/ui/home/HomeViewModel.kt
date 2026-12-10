@@ -7,9 +7,9 @@ import com.dtyan.fitdiary.data.db.Workout
 import com.dtyan.fitdiary.data.db.WorkoutSummary
 import com.dtyan.fitdiary.data.SettingsStore
 import com.dtyan.fitdiary.data.repo.ActivityRepository
-import com.dtyan.fitdiary.data.repo.PlanBundleRepository
+import com.dtyan.fitdiary.data.repo.RollingWorkoutRepository
 import com.dtyan.fitdiary.data.repo.StatsRepository
-import com.dtyan.fitdiary.data.repo.TemplateRepository
+import com.dtyan.fitdiary.domain.RollingVisit
 import com.dtyan.fitdiary.domain.DailyPushUpProgress
 import com.dtyan.fitdiary.domain.DailyPushUps
 import com.dtyan.fitdiary.domain.WorkoutKind
@@ -36,8 +36,7 @@ data class HomeStats(
 class HomeViewModel(
     private val workoutRepository: WorkoutRepository,
     statsRepository: StatsRepository,
-    plans: PlanBundleRepository? = null,
-    private val templates: TemplateRepository? = null,
+    private val rollingWorkouts: RollingWorkoutRepository,
     activity: ActivityRepository? = null,
     settings: SettingsStore? = null,
     private val today: () -> LocalDate = { LocalDate.now() },
@@ -45,9 +44,8 @@ class HomeViewModel(
     /** Главная живёт внутри профиля: при его смене экран и модель создаются заново. */
     private val owner = workoutRepository.currentAthleteId
 
-    val week: StateFlow<Map<Int, TodayPlan>> = if (plans == null || templates == null) MutableStateFlow(emptyMap()) else
-        combine(plans.observePlans(owner), templates.observeTemplates(owner), ::planWeek)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+    val upcoming: StateFlow<List<RollingVisit>?> = rollingWorkouts.observeUpcoming(owner)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Отжимания за сегодня — только когда задана дневная цель, иначе плитка остаётся общей. */
     val pushUpsToday: StateFlow<DailyPushUpProgress?> = if (activity == null || settings == null) MutableStateFlow(null) else
@@ -86,14 +84,11 @@ class HomeViewModel(
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
 
-    /** Старт тренировки (или продолжение уже активной — репозиторий идемпотентен). */
     fun startWorkout(onStarted: (Long) -> Unit) {
-        val owner = workoutRepository.currentAthleteId
-        start(onStarted) { workoutRepository.startWorkout(athleteId = owner) }
+        start(onStarted) { rollingWorkouts.start(listOf(owner)).first().id }
     }
 
     fun startMorningWorkout(onStarted: (Long) -> Unit) {
-        val owner = workoutRepository.currentAthleteId
         start(onStarted) { workoutRepository.startWorkout(athleteId = owner, kind = WorkoutKind.MORNING) }
     }
 
@@ -103,18 +98,10 @@ class HomeViewModel(
 
     fun startTogether(athleteIds: List<Long>, kind: WorkoutKind, onStarted: (Long) -> Unit) {
         val ids = athleteIds.toList()
-        start(onStarted) { workoutRepository.startGroupWorkout(ids, kind = kind).first().id }
-    }
-
-    /** Старт программы дня из плана только для владельца главной. */
-    fun startTemplate(templateId: Long, onStarted: (Long) -> Unit) {
-        val repository = templates ?: return
-        start(onStarted) { repository.startTemplate(templateId, listOf(owner), athleteId = owner).first().id }
-    }
-
-    fun repeatWorkout(sourceWorkoutId: Long, athleteIds: List<Long>, onStarted: (Long) -> Unit) {
-        val ids = athleteIds.toList()
-        start(onStarted) { workoutRepository.repeatWorkout(sourceWorkoutId, ids).first().id }
+        start(onStarted) {
+            if (kind == WorkoutKind.MORNING) workoutRepository.startGroupWorkout(ids, kind = kind).first().id
+            else rollingWorkouts.start(ids).first().id
+        }
     }
 
     private fun start(onStarted: (Long) -> Unit, action: suspend () -> Long) {

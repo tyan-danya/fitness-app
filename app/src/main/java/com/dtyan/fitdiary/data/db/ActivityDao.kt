@@ -66,6 +66,8 @@ interface ActivityDao {
     suspend fun getPlan(id: Long, athleteId: Long): ActivityPlan?
     @Query("SELECT * FROM activity_plans WHERE athleteId = :athleteId ORDER BY id DESC")
     fun observePlans(athleteId: Long): Flow<List<ActivityPlan>>
+    @Query("SELECT * FROM activity_plans WHERE athleteId = :athleteId ORDER BY id DESC")
+    suspend fun getPlans(athleteId: Long): List<ActivityPlan>
     @Insert
     suspend fun insertPlan(plan: ActivityPlan): Long
     @Update

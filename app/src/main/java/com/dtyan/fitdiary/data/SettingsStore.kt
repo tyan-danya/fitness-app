@@ -48,6 +48,7 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
     companion object {
         const val DEFAULT_AI_BASE_URL = "https://api.openai.com/v1"
         const val DEFAULT_AI_MODEL = "gpt-4o-mini"
+        private const val MISSING_EQUIPMENT = "unavailableExercises"
         private const val PUSH_UP_DAILY_GOAL = "pushUpDailyGoal"
         /** Список id через запятую. Только на этом устройстве: в резервную копию не входит. */
         private const val MANUAL_WEIGHT_STEPS = "manualWeightSteps"
@@ -71,6 +72,27 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
     private val _settings = MutableStateFlow(settingsFor(activeAthleteId.value))
     val settings: StateFlow<Settings> = _settings.asStateFlow()
     private val pushUpDailyGoals = MutableStateFlow(readPushUpDailyGoals())
+    private val equipmentRevision = MutableStateFlow(0L)
+
+    fun unavailableEquipmentExercises(athleteId: Long): Set<Long> =
+        prefs.getString(key(athleteId, MISSING_EQUIPMENT), null)?.split(',')?.mapNotNull(String::toLongOrNull)?.toSet().orEmpty()
+
+    fun observeUnavailableEquipmentExercises(athleteId: Long): Flow<Set<Long>> =
+        equipmentRevision.map { unavailableEquipmentExercises(athleteId) }.distinctUntilChanged()
+
+    @Synchronized
+    fun setEquipmentUnavailable(athleteId: Long, exerciseId: Long, unavailable: Boolean) {
+        require(athleteId > 0 && exerciseId > 0)
+        val current = unavailableEquipmentExercises(athleteId)
+        val updated = if (unavailable) current + exerciseId else current - exerciseId
+        if (updated == current) return
+        val editor = prefs.edit()
+        val name = key(athleteId, MISSING_EQUIPMENT)
+        if (updated.isEmpty()) editor.remove(name) else editor.putString(name, updated.sorted().joinToString(","))
+        check(editor.commit()) { "Не удалось сохранить доступность тренажёра" }
+        equipmentRevision.value++
+    }
+
     init { scope.launch { activeAthleteId.collect { _settings.value = settingsFor(it) } } }
 
     private fun key(id: Long, name: String): String = "athlete.$id.$name"
@@ -134,6 +156,7 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
     }
 
     private fun publishSettings() {
+        equipmentRevision.value++
         pushUpDailyGoals.value = readPushUpDailyGoals()
         _settings.value = settingsFor(activeAthleteId.value)
     }
@@ -190,10 +213,10 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
 
     private val personalKeys = setOf("calorieGoal", "proteinGoalG", "fatGoalG", "carbGoalG",
         "trackedMeasurements", "measurementReminderEnabled", "measurementReminderDays",
-        "measurementReminderHour", "measurementReminderSinceDay", PUSH_UP_DAILY_GOAL)
+        "measurementReminderHour", "measurementReminderSinceDay", PUSH_UP_DAILY_GOAL, MISSING_EQUIPMENT)
 
     private fun safeKey(name: String): Boolean = name == "diaryId" ||
-        (name in personalKeys && name != PUSH_UP_DAILY_GOAL) ||
+        (name in personalKeys && name != PUSH_UP_DAILY_GOAL && name != MISSING_EQUIPMENT) ||
         (Regex("athlete\\.[1-9][0-9]*\\.[A-Za-z]+").matches(name) &&
             name.substringAfterLast('.') in personalKeys && name.split('.')[1].toLongOrNull() != null)
 
@@ -223,6 +246,8 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
             val field = name.substringAfterLast('.')
             when (field) {
                 "diaryId" -> Unit
+                MISSING_EQUIPMENT -> require(value.isString && value.content.length <= 100_000 &&
+                    value.content.split(',').all { (it.toLongOrNull() ?: 0L) > 0 }) { "Некорректный список тренажёров" }
                 "trackedMeasurements" -> require(value.isString && value.content.length <= 1000 && MeasurementType.parseSet(value.content).isNotEmpty())
                 "measurementReminderEnabled" -> require(!value.isString && value.booleanOrNull != null)
                 "measurementReminderSinceDay" -> require(!value.isString && value.longOrNull?.let { it in -365_000L..365_000L } == true)

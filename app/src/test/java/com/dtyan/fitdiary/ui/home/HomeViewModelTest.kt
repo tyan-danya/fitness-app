@@ -7,6 +7,7 @@ import com.dtyan.fitdiary.MainDispatcherRule
 import com.dtyan.fitdiary.data.db.AppDatabase
 import com.dtyan.fitdiary.data.db.Athlete
 import com.dtyan.fitdiary.data.db.Exercise
+import com.dtyan.fitdiary.data.repo.RollingWorkoutRepository
 import com.dtyan.fitdiary.data.repo.StatsRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
 import com.dtyan.fitdiary.domain.WorkoutKind
@@ -61,7 +62,7 @@ class HomeViewModelTest {
         db.close()
     }
 
-    private fun createVm() = HomeViewModel(workoutRepo, statsRepo)
+    private fun createVm() = HomeViewModel(workoutRepo, statsRepo, RollingWorkoutRepository(db))
 
     @Test
     fun friendsJoinExistingWorkout_keepsItsIdSetsAndExistingMembers() = runTest {
@@ -98,6 +99,8 @@ class HomeViewModelTest {
 
     @Test
     fun noActiveWorkout_startWorkout_createsAndCallsBackWithId() = runTest {
+        db.athleteDao().insert(Athlete(id = 1, name = "Я"))
+        db.exerciseDao().insert(Exercise(name = "Жим ногами", muscleGroup = "Ноги", equipment = "Тренажёр"))
         val vm = createVm()
         backgroundScope.launch { vm.activeWorkout.collect { } }
         advanceUntilIdle()

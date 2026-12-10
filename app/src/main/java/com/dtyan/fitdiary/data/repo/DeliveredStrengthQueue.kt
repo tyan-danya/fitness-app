@@ -1,0 +1,55 @@
+package com.dtyan.fitdiary.data.repo
+
+import com.dtyan.fitdiary.data.db.ActivityPlan
+import com.dtyan.fitdiary.data.db.Exercise
+import com.dtyan.fitdiary.domain.ExerciseGuides
+import com.dtyan.fitdiary.domain.RollingExercise
+import com.dtyan.fitdiary.domain.RollingStrengthPlan
+import com.dtyan.fitdiary.domain.RollingVisit
+import com.dtyan.fitdiary.export.PlanBundleExchange
+import com.dtyan.fitdiary.export.PlanBundlePreview
+
+/** Only packages explicitly applied as a sequence can supersede the built-in rotation. */
+internal class DeliveredStrengthQueue(private val plan: PlanBundlePreview) {
+    val key: String get() = plan.key
+
+    fun visit(index: Int, catalog: List<Exercise>, favoriteIds: Set<Long>, dislikedIds: Set<Long>,
+              usedIds: List<Long>): RollingVisit {
+        val session = plan.templates[index % plan.templates.size]
+        val active = catalog.filterNot { it.isArchived }
+        val byName = active.groupBy { TemplateRepository.identity(it.name, it.muscleGroup, it.equipment) }
+        val movements = RollingStrengthPlan.availableMovements(catalog, favoriteIds, dislikedIds, usedIds)
+        val history = usedIds.toSet()
+        val preferred = compareBy<Exercise>({ it.id !in favoriteIds }, { it.id !in history }, { it.id })
+        val exact = session.exercises.map { entry ->
+            val group = byName[TemplateRepository.identity(entry.name, entry.muscleGroup, entry.equipment)].orEmpty()
+            val movement = ExerciseGuides.movementKey(entry.name, entry.equipment)
+            if (movement != null && movement !in movements || group.any { it.id in dislikedIds }) null
+            else movements[movement] ?: group.minWithOrNull(preferred)
+        }
+        val reserved = exact.filterNotNull().mapTo(mutableSetOf()) { it.id }
+        val used = mutableSetOf<Long>()
+        val rows = session.exercises.mapIndexedNotNull { position, entry ->
+            val match = exact[position]
+            val exercise = match ?: ExerciseGuides.movementKey(entry.name, entry.equipment)?.let { movement ->
+                RollingStrengthPlan.alternativeKeys(movement).firstNotNullOfOrNull { key ->
+                    movements[key]?.takeIf { it.id !in used && it.id !in reserved }
+                }
+            } ?: return@mapIndexedNotNull null
+            if (!used.add(exercise.id)) return@mapIndexedNotNull null
+            RollingExercise(exercise, entry.targetSets, entry.targetReps,
+                if (match != null) entry.note else "Замена для «${entry.name}».")
+        }
+        return RollingVisit(session.name, rows)
+    }
+
+    companion object {
+        fun from(plans: List<ActivityPlan>): DeliveredStrengthQueue? {
+            for (row in plans) {
+                val plan = runCatching { PlanBundleExchange.parse(row.documentJson) }.getOrNull() ?: continue
+                if (plan.sequentialStrength) return DeliveredStrengthQueue(plan)
+            }
+            return null
+        }
+    }
+}

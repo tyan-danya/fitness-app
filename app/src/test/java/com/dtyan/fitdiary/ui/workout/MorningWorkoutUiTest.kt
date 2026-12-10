@@ -120,7 +120,7 @@ class MorningWorkoutUiTest {
         compose.onNodeWithText("Завершить занятие").assertIsDisplayed().performClick()
         waitFor("Завершение утреннего занятия")
         compose.onNodeWithText("Завершить", substring = false).assertIsEnabled().performClick()
-        waitFor("Начать тренировку")
+        waitFor("Начать")
         capture("morning-finished-320dp-font130")
 
         runBlocking(Dispatchers.IO) {

@@ -6,7 +6,6 @@
   "review": "Every sourced frame listed here was visually inspected against its mapped movement. Related variants are disclosed in captions. Original PNGs are bundled offline and are not fetched by the app.",
   "excludedSourceSlugs": {
     "lat-pulldown": "Behind-the-neck pulldown does not match the guide's front pulldown.",
-    "assisted-dip": "Shows a seated dip press machine, not a counterweight-assisted parallel-bar dip.",
     "reverse-pec-deck": "Shows a forward-facing chest fly, not reverse fly facing the chest support.",
     "dead-bug": "Head/limb depiction was not suitable for the intended instruction.",
     "crunch": "Feet are elevated on a bench, unlike the guide's feet-on-floor variant.",
@@ -1367,6 +1366,56 @@
             }
           },
           "changes": "None. Original upstream PNG bytes copied unchanged."
+        }
+      ]
+    },
+    {
+      "key": "machine_triceps_extension",
+      "origin": "generated",
+      "credit": "ФитДневник · иллюстрация создана с помощью ИИ",
+      "sourceUrl": "",
+      "licenseUrl": "",
+      "caption": "Схема станции с опорами под плечи и поворотными рукоятями. Настройки зависят от модели.",
+      "darkBackground": false,
+      "frames": [
+        {
+          "resource": "exercise_machine_triceps_extension_1",
+          "path": "app/src/main/res/drawable-nodpi/exercise_machine_triceps_extension_1.webp",
+          "sha256": "b7ea7d355adee6875ebadd194365b85898ef4864930fc6751f126437d1ccb987",
+          "changes": "Original AI-generated equipment diagram reduced to 512 × 512 WebP."
+        }
+      ]
+    },
+    {
+      "key": "seated_dip_press",
+      "origin": "workout-guide",
+      "upstreamSlug": "assisted-dip",
+      "upstreamCommit": "aac599224bb9780305239607ef98540b7e0ce389",
+      "credit": "Everkinetic; Bryl Lim / Workout Guide · CC BY-SA 4.0",
+      "sourceUrl": "https://github.com/bryllim/workout-guide/tree/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/assisted-dip",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "caption": "Жим вниз сидя. Руки нажимают на боковые рукояти.",
+      "darkBackground": true,
+      "frames": [
+        {
+          "resource": "exercise_seated_dip_press_1",
+          "path": "app/src/main/res/drawable-nodpi/exercise_seated_dip_press_1.png",
+          "sha256": "9d8375c44f777ececb1ebec4da0b0c0b498fc3888194fdab43c4227105f3d85a",
+          "sourceUrl": "https://raw.githubusercontent.com/bryllim/workout-guide/aac599224bb9780305239607ef98540b7e0ce389/packages/workout-guide/assets/assisted-dip/frame-1.png",
+          "changes": "None. Original upstream PNG bytes copied unchanged.",
+          "upstreamAttribution": {
+            "creator": "Bryl Lim",
+            "creatorUrl": "https://bryllim.com",
+            "license": "CC BY-SA 4.0",
+            "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+            "source": {
+              "name": "Everkinetic",
+              "url": "https://github.com/everkinetic/data/blob/main/dist/svg/0171-tension.svg",
+              "license": "CC BY-SA 4.0",
+              "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+              "changes": "Rasterized on a transparent 512 × 512 canvas, recolored for monochrome display, and vector-traced."
+            }
+          }
         }
       ]
     }

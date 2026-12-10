@@ -33,6 +33,19 @@ class SettingsStoreTest {
     private val active = MutableStateFlow(1L)
     private val prefs get() = context.getSharedPreferences("fitdiary_settings", Context.MODE_PRIVATE)
 
+    @Test fun unavailableEquipmentIsPersonalReversibleAndRestored() = runTest {
+        val store = SettingsStore(context, active)
+        store.setEquipmentUnavailable(1, 31, true)
+        store.setEquipmentUnavailable(1, 35, true)
+        store.setEquipmentUnavailable(2, 31, true)
+        val backup = store.exportSafeSettings()
+        store.setEquipmentUnavailable(1, 31, false)
+        assertThat(store.observeUnavailableEquipmentExercises(1).first()).containsExactly(35L)
+        assertThat(store.unavailableEquipmentExercises(2)).containsExactly(31L)
+        store.restoreSafeSettings(backup)
+        assertThat(SettingsStore(context, active).unavailableEquipmentExercises(1)).containsExactly(31L, 35L)
+    }
+
     @Before
     fun setUp() {
         prefs.edit().clear().commit()

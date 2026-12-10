@@ -12,6 +12,7 @@ import com.dtyan.fitdiary.data.repo.MeasurementRepository
 import com.dtyan.fitdiary.data.repo.NutritionRepository
 import com.dtyan.fitdiary.data.repo.StatsRepository
 import com.dtyan.fitdiary.data.repo.WorkoutRepository
+import com.dtyan.fitdiary.data.repo.RollingWorkoutRepository
 import com.dtyan.fitdiary.data.repo.TemplateRepository
 import com.dtyan.fitdiary.data.repo.ActivityRepository
 import com.dtyan.fitdiary.data.repo.AndroidActivityClock
@@ -33,6 +34,7 @@ class AppContainer(context: Context) {
     val updater = AppUpdater(appContext)
     val templateRepository = TemplateRepository(database, profiles.activeId)
     val activityRepository = ActivityRepository(database, profiles.activeId, AndroidActivityClock(appContext))
+    val rollingWorkouts = RollingWorkoutRepository(database, settings)
 
     val workoutRepository = WorkoutRepository(
         workoutDao = database.workoutDao(),

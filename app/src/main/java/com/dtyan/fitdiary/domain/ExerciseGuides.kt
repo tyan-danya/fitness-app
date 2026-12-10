@@ -21,7 +21,7 @@ data class ExerciseGuide(
 )
 
 /**
- * Offline, original Russian summaries of the linked exercise libraries, checked through 2026-11-02.
+ * Offline, original Russian summaries of the linked exercise libraries and equipment manuals.
  * Names are whole-name matches: a muscle group or a substring must never identify an exercise.
  * Nothing here mutates the shared exercise catalog, imported plans, or personal instructions.
  */
@@ -220,6 +220,22 @@ object ExerciseGuides {
             "Разогните локти и опустите рукоять.|Плавно согните локти обратно, сохраняя их положение.",
             "Наваливание всем корпусом, движение плечами, резкий возврат грузов.",
             ace("3/triceps-pressdown"), aliases = listOf("Разгибание рук на верхнем блоке")),
+        entry("machine_triceps_extension", "Разгибание рук в тренажёре сидя", "Тренажёр", "Triceps Extension — рычаг с опорой под плечи",
+            "Перед сиденьем расположены мягкие опоры под плечевые части рук. Рукояти поворачивают рычаг вокруг оси на уровне локтей.",
+            "Подберите высоту сиденья по метке оси на тренажёре.|Положите плечевые части рук на опоры и обхватите рукояти.",
+            "Разогните руки в локтях, удерживая плечи на опорах.|Плавно согните локти и верните рукояти.",
+            "Отрыв плеч от подушек, рывок туловищем, удар плит при возврате.",
+            GuideSource("Life Fitness — Insignia Triceps Extension",
+                "https://www.lifefitness.com/en-eu/catalog/strength-training/selectorized/insignia-series-triceps-extension"),
+            aliases = listOf("Разгибание рук сидя в тренажёре", "Трицепс-машина с опорой под локти")),
+        entry("seated_dip_press", "Жим вниз в тренажёре сидя", "Тренажёр", "Seated Dip / Triceps Press — жим вниз",
+            "По бокам сиденья расположены подвижные рукояти. Сиденье служит опорой, а рукояти опускаются к бёдрам.",
+            "Настройте сиденье по схеме на тренажёре и устойчиво поставьте стопы.|Возьмите боковые рукояти, оставляя плечи опущенными.",
+            "Плавно нажмите на обе рукояти вниз, разгибая руки.|Верните рычаги в удобное исходное положение под контролем.",
+            "Приподнимание таза, рывок плечами и слишком высокий возврат рукоятей.",
+            GuideSource("Life Fitness — руководство к Insignia Triceps Press",
+                "https://support.lifefitness.com/hc/en-us/articles/360043013933-Life-Fitness-Insignia-Series-Strength-Owner-s-Manual"),
+            aliases = listOf("Жим на трицепс вниз сидя", "Жим вниз сидя в тренажёре", "Отжимания в тренажёре сидя")),
         entry("crunch", "Скручивания", "Своё тело", "Коврик",
             "Короткое сгибание корпуса лёжа; это не полный подъём в положение сидя.",
             "Лягте на спину, согните колени, поставьте стопы на пол.|Поддерживайте голову без натяжения шеи.",
@@ -357,17 +373,27 @@ object ExerciseGuides {
     /** Public for artwork coverage and catalog tests; keys are independent of database IDs. */
     val all: List<ExerciseGuide> = entries.map { it.guide }
 
+    private val byName = entries.flatMap { entry ->
+        (entry.aliases + entry.guide.title).map(::normalize).distinct().map { it to entry }
+    }.groupBy({ it.first }, { it.second })
+
     fun forExercise(exercise: Exercise): ExerciseGuide = resolve(exercise.name, exercise.equipment)
 
-    fun resolve(name: String, equipment: String = ""): ExerciseGuide {
-        val normalizedName = normalize(name)
-        val normalizedEquipment = equipmentCategory(equipment)
-        val found = entries.firstOrNull { entry ->
-            (normalize(entry.guide.title) == normalizedName || entry.aliases.any { normalize(it) == normalizedName }) &&
-                (equipment.isBlank() || equipmentCategory(entry.equipment) == normalizedEquipment)
+    fun resolve(name: String, equipment: String = ""): ExerciseGuide =
+        specificGuide(name, equipment) ?: generic(equipment)
+
+    /** Portable records can lack an equipment type. Only an unambiguous whole name can fill that gap. */
+    fun movementKey(name: String, equipment: String): String? {
+        if (normalize(equipment) == "другое" || equipment.isBlank()) {
+            return byName[normalize(name)]?.singleOrNull()?.guide?.key
         }
-        return found?.guide ?: generic(equipment)
+        return specificGuide(name, equipment)?.key
     }
+
+    private fun specificGuide(name: String, equipment: String): ExerciseGuide? =
+        byName[normalize(name)]?.firstOrNull {
+            equipment.isBlank() || equipmentCategory(it.equipment) == equipmentCategory(equipment)
+        }?.guide
 
     fun forActivity(definition: ActivityDefinition): ExerciseGuide {
         val found = activityEntry(definition.key, definition.name)

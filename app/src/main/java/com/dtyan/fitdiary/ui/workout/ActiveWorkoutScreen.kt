@@ -12,7 +12,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -60,7 +59,6 @@ fun ActiveWorkoutScreen(
     onAddExercise: (Long) -> Unit,
     onOpenExercise: (Long, Long) -> Unit,
     onWorkoutClosed: () -> Unit,
-    onSaveTemplate: ((Long) -> Unit)? = null,
     /** Подобрать замену: (тренировка участника, упражнение). */
     onReplaceExercise: ((Long, Long) -> Unit)? = null,
     preferredParticipantId: Long? = null,
@@ -94,7 +92,6 @@ fun ActiveWorkoutScreen(
             if (next != null) { selectedId = next.id; onParticipantChanged(next.id) } else onWorkoutClosed()
         },
         onGroupClosed = onWorkoutClosed,
-        onSaveTemplate = onSaveTemplate?.let { { it(selected.id) } },
         onReplace = onReplaceExercise?.let { replace -> { exerciseId: Long -> replace(selected.id, exerciseId) } },
     )
 }
@@ -110,7 +107,6 @@ private fun ActiveAthleteWorkout(
     onBack: () -> Unit,
     onIndividualClosed: () -> Unit,
     onGroupClosed: () -> Unit,
-    onSaveTemplate: (() -> Unit)?,
     onReplace: ((Long) -> Unit)?,
 ) {
     val container = LocalContext.current.appContainer
@@ -146,7 +142,6 @@ private fun ActiveAthleteWorkout(
                 backLabel = "На главную",
                 actions = {
                     OverflowMenu(buildList {
-                        if (onSaveTemplate != null && groups.isNotEmpty()) add(MenuAction("Сохранить как программу", Icons.Rounded.Bookmarks, onClick = onSaveTemplate))
                         add(MenuAction("Удалить тренировку: $name", Icons.Rounded.Delete, destructive = true) { showDelete = true })
                     }, enabled = !busy)
                 },

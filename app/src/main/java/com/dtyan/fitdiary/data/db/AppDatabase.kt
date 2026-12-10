@@ -226,6 +226,9 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("INSERT OR IGNORE INTO athletes (id, name, isArchived) VALUES (1, 'Я', 0)")
                 ExerciseSeed.seed(db)
             }
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                ExerciseSeed.addRollingExercises(db)
+            }
         }
 
         fun build(context: Context): AppDatabase =
