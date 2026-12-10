@@ -72,7 +72,7 @@ class DiarySyncTest {
         return deliveredReport(device, body.toString())
     }
 
-    @Test fun workerAutomaticallyInstallsOnlyLatestDailyPrescriptionForEachAddressedActiveAthlete() = runBlocking {
+    @Test fun workerAutomaticallyInstallsOnlyLatestDailyPrescriptionForEachAddressedActiveAthlete() = runBlocking<Unit> {
         database.athleteDao().insert(Athlete(2, "Synthetic friend"))
         database.athleteDao().insert(Athlete(3, "Archived", isArchived = true))
         val rows = listOf(

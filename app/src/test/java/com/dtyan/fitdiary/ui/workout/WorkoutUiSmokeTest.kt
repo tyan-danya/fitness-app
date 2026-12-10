@@ -44,6 +44,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -149,6 +150,8 @@ class WorkoutUiSmokeTest {
         compose.onNodeWithText("Следующее упражнение · ${first.items.first().exercise.name}").assertIsDisplayed()
         compose.onNodeWithTag("tab-plan").performClick()
         waitForText("Очередь тренировок")
+        // The tab header is present before Room delivers the owner's queue.
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("queue-visit-0").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Создать программу").assertDoesNotExist()
         compose.onNodeWithText("Старый личный шаблон").assertDoesNotExist()
         visits.forEachIndexed { index, visit ->
@@ -175,7 +178,8 @@ class WorkoutUiSmokeTest {
 
     @Test fun fullPlanFileShowsRecipientBeforeApplying_andAnotherFileCanFollowAnError() {
         val context = ApplicationProvider.getApplicationContext<FitDiaryApp>()
-        val template = File(context.cacheDir, "template.json").apply { writeText("""{"format":"fitdiary-template/1"}""") }
+        val template = Uri.parse("content://test.documents/template.json")
+        val plan = Uri.parse("content://test.documents/plan.json")
         val sessionId = "4ed061c9-f331-4532-a3b7-15e72ddd84bb"
         val example = examplePlan()
         val rawVisit = example.getValue("templates").jsonArray.single().jsonObject
@@ -185,12 +189,14 @@ class WorkoutUiSmokeTest {
             "activities" to JsonArray(emptyList()),
             "templates" to JsonArray(listOf(JsonObject(rawVisit + ("name" to JsonPrimitive("$sessionId | Пример силовой"))))),
         ))
-        val plan = File(context.cacheDir, "plan.json").apply { writeText(daily.toString()) }
+        val resolver = shadowOf(context.contentResolver)
+        resolver.registerInputStreamSupplier(template) { """{"format":"fitdiary-template/1"}""".byteInputStream() }
+        resolver.registerInputStreamSupplier(plan) { daily.toString().byteInputStream() }
         var selectedFile = template
         val picker = object : ActivityResultRegistryOwner {
             override val activityResultRegistry = object : ActivityResultRegistry() {
                 override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
-                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(selectedFile)))
+                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(selectedFile))
                 }
             }
         }
