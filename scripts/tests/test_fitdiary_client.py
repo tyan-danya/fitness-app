@@ -31,6 +31,10 @@ MEAL = {"id": 41, "athleteId": 2, "epochDay": 20000, "timestamp": 1728000248123,
 FINGERPRINT = "f082571f307d9bdc5c2244288ba8e0e3647f50c3caf170a5c29ba106f46eec75"
 ESTIMATE = {"mealId": 41, "fingerprint": FINGERPRINT, "servingG": 220, "calories": 20,
             "proteinG": 0, "fatG": 0, "carbsG": 5}
+VOICE_NOTE = {**MEAL, "name": "Голосовая запись еды"}
+PHOTO_NOTE = {**MEAL, "name": "Фото еды", "audioPath": None, "audioDurationMs": None}
+MEAL_NAME = {"mealId": 41, "fingerprint": "54f450340905d9cc9cbfbe36b79159f841fed5503b640579781d9eafb997d2e5",
+             "name": "Омлет с сыром"}
 
 
 def nutrition_diary(*meals):
@@ -280,6 +284,120 @@ class ClientTests(unittest.TestCase):
                          {"id": selected["id"], "plan": json.loads(selected["body"])["plan"]})
         self.assertEqual(client.queue_status(http, DEVICE, DIARY, 5), {"id": None, "plan": None})
         self.assertEqual(len(opener.requests), 4)
+
+    def test_pending_meal_names_local_only_exact_placeholders_with_matching_media(self):
+        path = self.root / "diary.json"
+        photo = {**PHOTO_NOTE, "id": 42, "needsEstimate": 0, "calories": 200, "servingG": 150}
+        ignored = [{**VOICE_NOTE, "id": 43, "audioPath": None}, {**VOICE_NOTE, "id": 44, "audioPath": " "},
+                   {**VOICE_NOTE, "id": 45, "name": "Фото еды", "photoPath": None},
+                   {**VOICE_NOTE, "id": 46, "athleteId": 1}, {**VOICE_NOTE, "id": 47, "name": "Фото еды "},
+                   {**VOICE_NOTE, "id": 48, "name": "голосовая запись еды"}, {**MEAL, "id": 49}]
+        path.write_text(json.dumps(nutrition_diary(VOICE_NOTE, photo, *ignored)), encoding="utf-8")
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            result = client.main(["pending-meal-names", "--diary-file", str(path), "--athlete-id", "2"],
+                                 vault=self.vault, opener=FakeOpener(lambda _: self.fail("Unexpected network access")))
+        self.assertEqual(result, 0)
+        self.assertEqual(self.vault.reads, [])
+        self.assertEqual(json.loads(stdout.getvalue()), {"diaryId": DIARY, "athleteId": 2, "items": [
+            {"mealId": 41, "fingerprint": MEAL_NAME["fingerprint"], "epochDay": 20000},
+            {"mealId": 42, "fingerprint": client.meal_name_fingerprint(photo), "epochDay": 20000}]})
+
+    def test_meal_name_jvm_hash_is_independent_of_nutrition_but_bound_to_media_and_identity(self):
+        estimated = {**VOICE_NOTE, "needsEstimate": 0, "calories": 300, "proteinG": 12,
+                     "servingG": 200.0, "caloriesPer100": 150, "mealType": "BREAKFAST"}
+        self.assertEqual(client.meal_name_fingerprint(estimated), MEAL_NAME["fingerprint"])
+        self.assertEqual(client.meal_name_fingerprint(PHOTO_NOTE),
+                         "b5df8030e921d9a70432a07ab8f2d6d22d9b6e170c60d7cf8004751549fabbed")
+        for field in ("id", "athleteId", "epochDay", "timestamp", "name", "photoPath", "audioPath", "audioDurationMs"):
+            self.assertNotEqual(client.meal_name_fingerprint({**VOICE_NOTE, field: None}), MEAL_NAME["fingerprint"])
+
+    def test_pending_meal_names_excludes_only_matching_valid_deliveries_across_pages(self):
+        args = argparse.Namespace(device=DEVICE, athlete_id=2, diary_file=self.root / "diary.json")
+        photo = {**PHOTO_NOTE, "id": 42}
+        other = {**MEAL_NAME, "mealId": 42, "fingerprint": client.meal_name_fingerprint(photo)}
+        args.diary_file.write_text(json.dumps(nutrition_diary({**VOICE_NOTE, "needsEstimate": 0}, photo)), encoding="utf-8")
+        def report(*items, diary=DIARY, athlete=2, fmt="fitdiary-meal-names/1"):
+            body = {"format": fmt, "diaryId": diary, "athleteId": athlete, "items": items}
+            return {"id": str(uuid.uuid4()), "deviceId": DEVICE, "status": "ready", "body": json.dumps(body),
+                    "sourceSnapshotSha256": "b" * 64, "isStale": True}
+        first = [report(other, diary=DEVICE), report(other, athlete=1), {**report(other), "deviceId": DIARY},
+                 {**report(other), "status": "pending"}, {**report(other), "sourceSnapshotSha256": "bad"},
+                 report({**other, "fingerprint": "b" * 64}), report(other, fmt=client.NUTRITION_FORMAT),
+                 report(other, other), report(other, {**MEAL_NAME, "name": "Фото еды"}), report({**other, "name": ""})]
+        first_url = f"{client.DEFAULT_URL}/reports?deviceId={DEVICE}&limit=10"
+        cursor = first[-1]["id"]
+        def handle(request):
+            self.assertEqual(request.get_method(), "GET")
+            if request.full_url == first_url:
+                page = {"reports": first, "nextCursor": cursor}
+            else:
+                self.assertEqual(request.full_url, first_url + "&before=" + cursor)
+                page = {"reports": [report(MEAL_NAME)], "nextCursor": None}
+            return Response(json.dumps(page).encode(), request.full_url)
+        opener = FakeOpener(handle)
+        result = client.pending_meal_names(args, client.HttpClient(client.DEFAULT_URL, TOKEN, opener))
+        self.assertEqual([r["mealId"] for r in result["items"]], [42])
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_publish_meal_names_cli_pins_snapshot_and_can_retry_after_macros(self):
+        config = self.root / "config.json"
+        target = client.credential_target(client.DEFAULT_URL)
+        config.write_text(json.dumps({"base_url": client.DEFAULT_URL, "credential_target": target}), encoding="utf-8")
+        self.vault.values[target] = TOKEN
+        path = self.root / "names.json"
+        payload = {"diaryId": DIARY, "athleteId": 2, "items": [MEAL_NAME]}
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        report_id, sha = str(uuid.uuid4()), "c" * 64
+        def handle(request):
+            if request.get_method() == "GET":
+                self.assertEqual(request.full_url, f"{client.DEFAULT_URL}/devices/{DEVICE}/snapshot/diary?sha256={sha}")
+                diary = nutrition_diary({**VOICE_NOTE, "needsEstimate": 0, "servingG": 150, "calories": 250})
+                return Response(json.dumps(diary).encode(), request.full_url)
+            self.assertEqual(request.full_url, f"{client.DEFAULT_URL}/devices/{DEVICE}/reports")
+            self.assertEqual(request.get_header("Idempotency-key"), report_id)
+            sent = json.loads(request.data)
+            self.assertEqual(sent["sourceSnapshotSha256"], sha)
+            self.assertEqual(json.loads(sent["body"]), {"format": "fitdiary-meal-names/1", **payload})
+            return Response(json.dumps({**sent, "deviceId": DEVICE}).encode(), request.full_url)
+        opener = FakeOpener(handle)
+        for _ in range(2):
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = client.main(["--config", str(config), "publish-meal-names", "--device", DEVICE, "--athlete-id", "2",
+                                      "--snapshot-sha", sha, "--id", report_id, "--title", "Блюда", "--names-file", str(path)],
+                                     vault=self.vault, opener=opener)
+            self.assertEqual(result, 0)
+            self.assertTrue(json.loads(stdout.getvalue())["published"])
+            self.assertNotIn(MEAL_NAME["name"], stdout.getvalue())
+        self.assertEqual(opener.requests[1].data, opener.requests[3].data)
+
+    def test_publish_meal_names_rejects_invalid_names_and_stale_or_misdirected_sources(self):
+        args = argparse.Namespace(device=DEVICE, athlete_id=2, names_file=self.root / "names.json",
+                                  snapshot_sha="b" * 64, id=str(uuid.uuid4()), title="Блюда")
+        valid = {"diaryId": DIARY, "athleteId": 2, "items": [MEAL_NAME]}
+        def reject(payload, diary):
+            args.names_file.write_text(json.dumps(payload), encoding="utf-8")
+            def handle(request):
+                self.assertEqual(request.get_method(), "GET")
+                return Response(json.dumps(diary).encode(), request.full_url)
+            with self.assertRaises(client.ClientError):
+                client.publish_meal_names(client.HttpClient(client.DEFAULT_URL, TOKEN, FakeOpener(handle)), args)
+        diary = nutrition_diary(VOICE_NOTE)
+        for changes in ({"athleteId": 1}, {"diaryId": DEVICE}, {"items": []}, {"items": [MEAL_NAME] * 2},
+                        {"items": [{**MEAL_NAME, "mealId": i + 1} for i in range(101)]}, {"format": client.MEAL_NAMES_FORMAT}):
+            reject({**valid, **changes}, diary)
+        for changes in ({"mealId": True}, {"fingerprint": "e" * 64}, {"proteinG": 1}, {"fingerprint": "bad"}):
+            reject({**valid, "items": [{**MEAL_NAME, **changes}]}, diary)
+        client.validate_meal_name_items([{**MEAL_NAME, "name": "🍵" * 50}])
+        for name in ("", " ", None, True, "Фото еды", "Голосовая запись еды", " Чай", "Чай ", "а" * 101, "🍵" * 50 + "а",
+                     "Чай\tс молоком", "Чай\nс молоком", "Чай\x00!", "Чай\x85!", "Чай\u2028!", "Чай\u2029!", "\udfff"):
+            reject({**valid, "items": [{**MEAL_NAME, "name": name}]}, diary)
+        for changes in ({"athleteId": 1}, {"audioPath": None}, {"name": "Моё блюдо"}, {"audioDurationMs": 555}):
+            reject(valid, nutrition_diary({**VOICE_NOTE, **changes}))
+        reject(valid, nutrition_diary())
+        diary["tables"]["athletes"][0]["isArchived"] = 1
+        reject(valid, diary)
 
     def test_pending_nutrition_local_no_vault_and_jvm_hash(self):
         path = self.root / "diary.json"

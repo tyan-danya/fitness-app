@@ -29,6 +29,8 @@ DEFAULT_URL = "https://xn--b1aadfqb1a2ahe.xn--p1ai/api/fitdiary/v1"
 DEFAULT_CONFIG = Path.home() / ".codex" / "fitdiary-sync.json"
 MAX_JSON = 4 * 1024 * 1024
 NUTRITION_FORMAT = "fitdiary-nutrition-delivery/1"
+MEAL_NAMES_FORMAT = "fitdiary-meal-names/1"
+MEAL_PLACEHOLDERS = {"Голосовая запись еды": "audioPath", "Фото еды": "photoPath"}
 SHA = re.compile(r"[a-f0-9]{64}\Z")
 KEY = re.compile(r"fd_analyst_[A-Za-z0-9_-]{32,128}\Z")
 DAILY_KEY = re.compile(r"daily-queue-([0-9]{8})(?:-[0-9]{3})?\Z")
@@ -416,7 +418,7 @@ def report_envelopes(client: HttpClient, device: str, diary_id: str, athlete_id:
                         or type(envelope.get("athleteId")) is not int or envelope["athleteId"] != athlete_id):
                     continue
                 report_id = identifier(report.get("id"))
-                if envelope.get("format") == NUTRITION_FORMAT:
+                if envelope.get("format") in (NUTRITION_FORMAT, MEAL_NAMES_FORMAT):
                     checksum(report.get("sourceSnapshotSha256"))
                     if report_id != report["id"]:
                         continue
@@ -448,6 +450,12 @@ def queue_status(client: HttpClient, device: str, diary_id: str, athlete_id: int
     return best
 
 
+def fingerprint_fields(fields: tuple) -> str:
+    strings = ("null" if v is None else str(v) for v in fields)
+    text = "".join(f"{len(s.encode('utf-16-le')) // 2}:{s}" for s in strings)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def meal_fingerprint(meal: dict) -> str:
     """NutritionRepository.fingerprint: Room Double fields, JVM null/boolean and UTF-16 lengths."""
     def number(value):
@@ -467,12 +475,16 @@ def meal_fingerprint(meal: dict) -> str:
               number(meal.get("proteinPer100")), number(meal.get("fatPer100")), number(meal.get("carbsPer100")),
               "true" if meal["needsEstimate"] else "false",
               meal.get("photoPath"), meal.get("audioPath"), meal.get("audioDurationMs"))
-    strings = ("null" if v is None else str(v) for v in fields)
-    text = "".join(f"{len(s.encode('utf-16-le')) // 2}:{s}" for s in strings)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return fingerprint_fields(fields)
 
 
-def pending_meals(diary: dict, athlete_id: int) -> dict:
+def meal_name_fingerprint(meal: dict) -> str:
+    """A portion estimate can arrive before the name without invalidating it."""
+    return fingerprint_fields((meal["id"], meal["athleteId"], meal["epochDay"], meal["timestamp"], meal["name"],
+                               meal.get("photoPath"), meal.get("audioPath"), meal.get("audioDurationMs")))
+
+
+def pending_meals(diary: dict, athlete_id: int, delivery_format: str = NUTRITION_FORMAT) -> dict:
     diary_id = identifier(diary["settings"]["diaryId"])
     if (type(athlete_id) is not int or not 1 <= athlete_id < 2**63 or not any(
             type(row.get("id")) is int and row["id"] == athlete_id and row.get("isArchived") == 0
@@ -487,29 +499,49 @@ def pending_meals(diary: dict, athlete_id: int) -> dict:
         if type(mid) is not int or not 1 <= mid < 2**63 or mid in seen:
             raise ClientError("Некорректный или повторный ID приёма пищи.")
         seen.add(mid)
-        if meal.get("needsEstimate") == 1:
+        if delivery_format == MEAL_NAMES_FORMAT:
+            media_field = MEAL_PLACEHOLDERS.get(meal.get("name"))
+            media_path = meal.get(media_field) if media_field else None
+            if isinstance(media_path, str) and media_path.strip():
+                items.append({"mealId": mid, "fingerprint": meal_name_fingerprint(meal), "epochDay": meal["epochDay"]})
+        elif meal.get("needsEstimate") == 1:
             items.append({"mealId": mid, "fingerprint": meal_fingerprint(meal),
                           "epochDay": meal["epochDay"], "servingG": meal.get("servingG")})
     return {"diaryId": diary_id, "athleteId": athlete_id, "items": items}
 
 
-def validate_nutrition_items(items) -> None:
-    """Match NutritionDelivery.parse. A malformed row invalidates the entire delivery."""
-    def within(value, upper):
-        return type(value) in (float, int) and 0 <= value <= upper
-
+def validate_meal_items(items, valid_fields: tuple) -> None:
+    """A malformed row invalidates the entire delivery on Android."""
     if not isinstance(items, list) or not 1 <= len(items) <= 100:
         raise ClientError("Нужен список из 1–100 приёмов пищи.")
-    required = {"mealId", "fingerprint", "calories", "proteinG", "fatG", "carbsG"}
     seen = set()
     for item in items:
-        if not isinstance(item, dict) or set(item) not in (required, required | {"servingG"}):
-            raise ClientError("Неверный набор полей в оценке КБЖУ.")
+        if not isinstance(item, dict) or set(item) not in valid_fields:
+            raise ClientError("Неверный набор полей в ответе по питанию.")
         mid = item["mealId"]
         if type(mid) is not int or not 1 <= mid < 2**63 or mid in seen:
             raise ClientError("Некорректный или повторный ID приёма пищи.")
         seen.add(mid)
         checksum(item["fingerprint"])
+
+
+def validate_meal_name_items(items) -> None:
+    validate_meal_items(items, ({"mealId", "fingerprint", "name"},))
+    for item in items:
+        name = item["name"]
+        if (not isinstance(name, str) or not name or name != name.strip() or name in MEAL_PLACEHOLDERS or
+                re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", name) or
+                len(name.encode("utf-16-le")) > 200):
+            raise ClientError("Укажите название блюда от 1 до 100 символов без заглушек и переносов строк.")
+
+
+def validate_nutrition_items(items) -> None:
+    def within(value, upper):
+        return type(value) in (float, int) and 0 <= value <= upper
+
+    required = {"mealId", "fingerprint", "calories", "proteinG", "fatG", "carbsG"}
+    validate_meal_items(items, (required, required | {"servingG"}))
+    for item in items:
         if "servingG" in item and (not within(item["servingG"], 100000) or item["servingG"] == 0):
             raise ClientError("Некорректный вес порции.")
         kcal = item["calories"]
@@ -518,11 +550,13 @@ def validate_nutrition_items(items) -> None:
             raise ClientError("КБЖУ вне допустимого диапазона. Нужны итоговые значения за порцию.")
 
 
-def check_nutrition_match(item: dict, pending: dict) -> None:
-    """Match MealEstimate.applyTo. Preserve manual weights and check each portion independently."""
+def check_meal_match(item: dict, pending: dict, delivery_format: str) -> None:
+    """Match each source independently, preserving manual names and weights."""
     original = pending.get(item["mealId"])
     if not original or item["fingerprint"] != original["fingerprint"]:
-        raise ClientError("Приём изменён, уже рассчитан или не принадлежит профилю.")
+        raise ClientError("Приём изменён, уже обработан или не принадлежит профилю.")
+    if delivery_format == MEAL_NAMES_FORMAT:
+        return
     grams = item.get("servingG", original["servingG"])
     if grams is None or not 0 < grams <= 100000 or original["servingG"] not in (None, grams):
         raise ClientError("Укажите вес порции в граммах, сохранив введённый пользователем вес.")
@@ -531,24 +565,33 @@ def check_nutrition_match(item: dict, pending: dict) -> None:
 
 
 def pending_nutrition(args, client: HttpClient | None = None) -> dict:
+    return pending_meal_delivery(args, client, NUTRITION_FORMAT)
+
+
+def pending_meal_names(args, client: HttpClient | None = None) -> dict:
+    return pending_meal_delivery(args, client, MEAL_NAMES_FORMAT)
+
+
+def pending_meal_delivery(args, client: HttpClient | None, delivery_format: str) -> dict:
     path = args.diary_file
     if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_DIARY:
         raise ClientError("Нужен файл diary.json из проверенного снимка.")
-    result = pending_meals(json.loads(path.read_text(encoding="utf-8-sig")), args.athlete_id)
+    result = pending_meals(json.loads(path.read_text(encoding="utf-8-sig")), args.athlete_id, delivery_format)
+    validate = validate_meal_name_items if delivery_format == MEAL_NAMES_FORMAT else validate_nutrition_items
     if client is not None and result["items"]:
         pending = {i["mealId"]: i for i in result["items"]}
         for _, delivery in report_envelopes(client, args.device, result["diaryId"], args.athlete_id):
-            if set(delivery) != {"format", "diaryId", "athleteId", "items"} or delivery["format"] != NUTRITION_FORMAT:
+            if set(delivery) != {"format", "diaryId", "athleteId", "items"} or delivery["format"] != delivery_format:
                 continue
             # A newer diary snapshot does not invalidate estimates for unchanged individual meals.
             items = delivery["items"]
             try:
-                validate_nutrition_items(items)
+                validate(items)
             except ClientError:
                 continue
             for item in items:
                 try:
-                    check_nutrition_match(item, pending)
+                    check_meal_match(item, pending, delivery_format)
                 except ClientError:
                     continue
                 del pending[item["mealId"]]
@@ -559,23 +602,31 @@ def pending_nutrition(args, client: HttpClient | None = None) -> dict:
 
 
 def publish_nutrition(client: HttpClient, args) -> dict:
+    return publish_meal_delivery(client, args, args.estimates_file, NUTRITION_FORMAT)
+
+
+def publish_meal_names(client: HttpClient, args) -> dict:
+    return publish_meal_delivery(client, args, args.names_file, MEAL_NAMES_FORMAT)
+
+
+def publish_meal_delivery(client: HttpClient, args, path: Path, delivery_format: str) -> dict:
     device, sha = identifier(args.device), checksum(args.snapshot_sha)
-    path = args.estimates_file
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 100_000:
-        raise ClientError("Нужен файл оценок КБЖУ в формате UTF-8 до 100000 байт.")
+        raise ClientError("Нужен файл ответа по питанию в формате UTF-8 до 100000 байт.")
     payload = json.loads(path.read_text(encoding="utf-8-sig"))
     if (not isinstance(payload, dict) or set(payload) != {"diaryId", "athleteId", "items"} or
             type(payload["athleteId"]) is not int or payload["athleteId"] != args.athlete_id):
-        raise ClientError("Файл КБЖУ не соответствует формату или профилю.")
-    validate_nutrition_items(payload["items"])
+        raise ClientError("Файл ответа по питанию не соответствует формату или профилю.")
+    validate = validate_meal_name_items if delivery_format == MEAL_NAMES_FORMAT else validate_nutrition_items
+    validate(payload["items"])
     diary = client.json(f"/devices/{device}/snapshot/diary?sha256={sha}", limit=MAX_DIARY)
-    pending = pending_meals(diary, args.athlete_id)
+    pending = pending_meals(diary, args.athlete_id, delivery_format)
     if payload["diaryId"] != pending["diaryId"]:
-        raise ClientError("Расчёт предназначен для другого дневника.")
+        raise ClientError("Ответ предназначен для другого дневника.")
     by_id = {i["mealId"]: i for i in pending["items"]}
     for item in payload["items"]:
-        check_nutrition_match(item, by_id)
-    body = json.dumps({"format": NUTRITION_FORMAT, **payload}, allow_nan=False, separators=(",", ":"))
+        check_meal_match(item, by_id, delivery_format)
+    body = json.dumps({"format": delivery_format, **payload}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return send_report(client, args, args.title, body)
 
 
@@ -650,20 +701,23 @@ def main(argv=None, *, vault=None, opener=None) -> int:
         plan.add_argument("--device", required=True); plan.add_argument("--snapshot-sha", required=True)
         plan.add_argument("--athlete-id", type=int, required=True)
         plan.add_argument("--plan-file", type=Path, required=True); plan.add_argument("--id", required=True)
-        pending = commands.add_parser("pending-nutrition", help="Ожидающие записи из локального diary.json")
-        pending.add_argument("--diary-file", type=Path, required=True)
-        pending.add_argument("--athlete-id", type=int, required=True)
-        pending.add_argument("--device", help="Сверить с сервером и исключить уже отправленные оценки")
-        nutrition = commands.add_parser("publish-nutrition", help="Отправить КБЖУ за порции по снимку")
-        nutrition.add_argument("--device", required=True)
-        nutrition.add_argument("--snapshot-sha", required=True)
-        nutrition.add_argument("--athlete-id", type=int, required=True)
-        nutrition.add_argument("--estimates-file", type=Path, required=True)
-        nutrition.add_argument("--id", required=True)
-        nutrition.add_argument("--title", required=True)
+        pending_commands = {"pending-nutrition": pending_nutrition, "pending-meal-names": pending_meal_names}
+        for suffix, label, file_arg in (("nutrition", "оценки КБЖУ", "--estimates-file"),
+                                        ("meal-names", "названия блюд", "--names-file")):
+            pending = commands.add_parser("pending-" + suffix, help=f"Найти записи, ожидающие {label}")
+            pending.add_argument("--diary-file", type=Path, required=True)
+            pending.add_argument("--athlete-id", type=int, required=True)
+            pending.add_argument("--device", help="Сверить с сервером и исключить уже отправленные ответы")
+            delivery = commands.add_parser("publish-" + suffix, help=f"Отправить {label} по снимку")
+            delivery.add_argument("--device", required=True)
+            delivery.add_argument("--snapshot-sha", required=True)
+            delivery.add_argument("--athlete-id", type=int, required=True)
+            delivery.add_argument(file_arg, type=Path, required=True)
+            delivery.add_argument("--id", required=True)
+            delivery.add_argument("--title", required=True)
         args = parser.parse_args(argv)
-        if args.command == "pending-nutrition" and args.device is None:
-            result = pending_nutrition(args)
+        if args.command in pending_commands and args.device is None:
+            result = pending_commands[args.command](args)
         elif args.command == "configure":
             result = configure(args, vault or WindowsVault(), opener)
         else:
@@ -684,10 +738,12 @@ def main(argv=None, *, vault=None, opener=None) -> int:
                 result = queue_status(client, args.device, args.diary_id, args.athlete_id)
             elif args.command == "publish-plan":
                 result = publish_plan(client, args)
-            elif args.command == "pending-nutrition":
-                result = pending_nutrition(args, client)
+            elif args.command in pending_commands:
+                result = pending_commands[args.command](args, client)
             elif args.command == "publish-nutrition":
                 result = publish_nutrition(client, args)
+            elif args.command == "publish-meal-names":
+                result = publish_meal_names(client, args)
             else:
                 result = publish(client, args)
         print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -3,6 +3,7 @@ package com.dtyan.fitdiary.data.repo
 import com.dtyan.fitdiary.data.db.DayNutritionTotal
 import com.dtyan.fitdiary.data.db.Meal
 import com.dtyan.fitdiary.data.db.MealDao
+import com.dtyan.fitdiary.data.db.hasPlaceholderName
 import com.dtyan.fitdiary.data.db.AppDatabase
 import com.dtyan.fitdiary.data.MealMediaStore
 import androidx.room.withTransaction
@@ -89,7 +90,10 @@ class NutritionRepository(
                 "КБЖУ уже рассчитаны. Откройте запись заново, чтобы сохранить изменения"
             }
             validateAttachments(meal)
-            mealDao.update(meal)
+            // A name may have arrived after the editor's final read. Keep it on an unrelated edit.
+            val keepTitle = expected != null && expected.name == meal.name && meal.hasPlaceholderName() &&
+                !old.hasPlaceholderName() && meal.photoPath == old.photoPath && meal.audioPath == old.audioPath
+            mealDao.update(if (keepTitle) meal.copy(name = old.name) else meal)
             old
         }
         cleanupUnreferenced(listOfNotNull(previous.photoPath, previous.audioPath) - listOfNotNull(meal.photoPath, meal.audioPath).toSet())
@@ -193,6 +197,16 @@ class NutritionRepository(
                 meal.calories, meal.proteinG, meal.fatG, meal.carbsG, meal.mealType.name, meal.servingG,
                 meal.caloriesPer100, meal.proteinPer100, meal.fatPer100, meal.carbsPer100, meal.needsEstimate,
                 meal.photoPath, meal.audioPath, meal.audioDurationMs)
+            return hashFields(fields)
+        }
+
+        /** Resolving a portion or moving the meal between sections does not change the dish. */
+        fun nameFingerprint(meal: Meal): String = hashFields(listOf(
+            meal.id, meal.athleteId, meal.epochDay, meal.timestamp, meal.name,
+            meal.photoPath, meal.audioPath, meal.audioDurationMs,
+        ))
+
+        private fun hashFields(fields: List<Any?>): String {
             val text = fields.joinToString("") { value -> value.toString().let { "${it.length}:$it" } }
             return MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }

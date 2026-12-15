@@ -120,6 +120,16 @@ data class Meal(
         }
 }
 
+const val MEAL_AUDIO_PLACEHOLDER = "Голосовая запись еды"
+const val MEAL_PHOTO_PLACEHOLDER = "Фото еды"
+
+/** A normal typed title, including one with a photo attached, belongs to the user. */
+fun Meal.hasPlaceholderName(): Boolean = when (name) {
+    MEAL_AUDIO_PLACEHOLDER -> !audioPath.isNullOrBlank()
+    MEAL_PHOTO_PLACEHOLDER -> !photoPath.isNullOrBlank()
+    else -> false
+}
+
 /** Замер веса тела. fromWorkout — контрольное взвешивание при завершении тренировки. */
 @Entity(tableName = "weight_entries", indices = [Index("athleteId"), Index("sourceWorkoutId")])
 data class WeightEntry(

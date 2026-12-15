@@ -10,6 +10,9 @@ internal object MealDraftCodec {
         put("draftId", s.draftId); put("owner", s.ownerId); put("day", s.epochDay)
         put("editingId", s.editing?.id); put("timestamp", s.editing?.timestamp)
         put("wasPending", s.editing?.needsEstimate)
+        put("originalName", s.editing?.name)
+        put("originalPhoto", s.editing?.photoPath)
+        put("originalAudio", s.editing?.audioPath)
         put("name", s.name); put("type", s.mealType.name); put("basis", s.basis.name)
         put("serving", s.servingText); put("kcal", s.caloriesText); put("protein", s.proteinText)
         put("fat", s.fatText); put("carbs", s.carbsText); put("later", s.estimateLater)
@@ -28,8 +31,11 @@ internal object MealDraftCodec {
         val day = requireNotNull(long("day"))
         val type = MealType.valueOf(requireNotNull(text("type")))
         MealEditorState(
-            editing = long("editingId")?.let { id -> Meal(id, day, requireNotNull(long("timestamp")), "", 0, 0.0, 0.0, 0.0,
-                needsEstimate = if ("wasPending" in o) bool("wasPending") else bool("later"), athleteId = owner) },
+            editing = long("editingId")?.let { id -> Meal(id, day, requireNotNull(long("timestamp")),
+                text("originalName") ?: text("name").orEmpty(), 0, 0.0, 0.0, 0.0,
+                needsEstimate = if ("wasPending" in o) bool("wasPending") else bool("later"), athleteId = owner,
+                photoPath = if ("originalPhoto" in o) text("originalPhoto") else text("photo"),
+                audioPath = if ("originalAudio" in o) text("originalAudio") else text("audio")) },
             name = text("name").orEmpty(), mealType = type, servingText = text("serving").orEmpty(),
             basis = EntryBasis.valueOf(requireNotNull(text("basis"))), caloriesText = text("kcal").orEmpty(),
             proteinText = text("protein").orEmpty(), fatText = text("fat").orEmpty(), carbsText = text("carbs").orEmpty(),

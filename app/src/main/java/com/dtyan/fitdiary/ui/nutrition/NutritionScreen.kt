@@ -720,7 +720,7 @@ private fun PendingEstimatesCard(onOpenSync: () -> Unit) {
             sync.busy -> "Синхронизируем дневник…"
             else -> "Ожидаем расчёт КБЖУ"
         }, style = MaterialTheme.typography.titleSmall)
-        Text("Когда разбор будет готов, синхронизация автоматически заполнит КБЖУ в карточках и обновит итоги.",
+        Text("После разбора синхронизация заполнит КБЖУ, обновит итоги и добавит названия к фото и голосовым записям без описания.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FitButton("Синхронизация и разборы", onOpenSync, Modifier.fillMaxWidth(),
             kind = FitButtonKind.Plain, compact = true)
@@ -805,7 +805,7 @@ private fun MealCard(
                 Text(
                     text = meal.servingG?.let { "${meal.name} · ${Format.weight(it)} г" } ?: meal.name,
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val attachments = listOfNotNull("Фото".takeIf { meal.photoPath != null },

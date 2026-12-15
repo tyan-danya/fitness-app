@@ -15,6 +15,9 @@ import com.dtyan.fitdiary.data.SettingsStore
 import com.dtyan.fitdiary.data.ai.EstimateException
 import com.dtyan.fitdiary.data.ai.NutritionEstimator
 import com.dtyan.fitdiary.data.db.Meal
+import com.dtyan.fitdiary.data.db.MEAL_AUDIO_PLACEHOLDER
+import com.dtyan.fitdiary.data.db.MEAL_PHOTO_PLACEHOLDER
+import com.dtyan.fitdiary.data.db.hasPlaceholderName
 import com.dtyan.fitdiary.data.repo.NutritionRepository
 import com.dtyan.fitdiary.domain.MacroTotals
 import com.dtyan.fitdiary.domain.MealType
@@ -289,16 +292,19 @@ class NutritionViewModel(
 
     init {
         viewModelScope.launch { _editor.collect { persistDraft() } }
-        // A sync may finish while the user is still editing a note. Watch only that pending entry.
+        // A title and nutrition can arrive separately, even for an already calculated meal.
         viewModelScope.launch {
-            _editor.map { state -> state?.editing?.takeIf { it.needsEstimate && !state.saving } }
+            _editor.map { state -> state?.editing?.takeIf {
+                !state.saving && (it.needsEstimate || it.hasPlaceholderName())
+            } }
                 .distinctUntilChanged().collectLatest { original ->
                     if (original == null) return@collectLatest
-                    meals.collect { rows ->
+                    repo.observeMealsForDay(original.epochDay).collect { rows ->
                         val updated = rows.find { it.id == original.id && it.athleteId == original.athleteId &&
-                            it.epochDay == original.epochDay && it.timestamp == original.timestamp && !it.needsEstimate }
+                            it.timestamp == original.timestamp && ((original.needsEstimate && !it.needsEstimate) ||
+                                (original.hasPlaceholderName() && !it.hasPlaceholderName() && it.name.isNotBlank())) }
                         if (updated != null) _editor.update { state ->
-                            if (state?.editing == original && !state.saving) state.withNewEstimate(updated) else state
+                            if (state?.editing == original && !state.saving) state.withSyncedMeal(updated) else state
                         }
                     }
                 }
@@ -384,10 +390,8 @@ class NutritionViewModel(
         closeEditor()
         invalidateEstimate()
         editorAthleteId = meal.athleteId
-        _editor.value = readParked(meal.epochDay, meal.id)?.let { draft ->
-            if (draft.editing?.needsEstimate == true && !meal.needsEstimate) draft.withNewEstimate(meal)
-            else draft.copy(editing = meal)
-        } ?: MealEditorState(editing = meal, mealType = meal.mealType,
+        _editor.value = readParked(meal.epochDay, meal.id)?.takeIf { it.editing?.timestamp == meal.timestamp }
+            ?.withSyncedMeal(meal) ?: MealEditorState(editing = meal, mealType = meal.mealType,
             photoPath = meal.photoPath, audioPath = meal.audioPath, audioDurationMs = meal.audioDurationMs,
             ownerId = meal.athleteId, epochDay = meal.epochDay, manualExpanded = !meal.needsEstimate).withValuesOf(meal)
     }
@@ -565,6 +569,15 @@ class NutritionViewModel(
         _editor.update { it?.withValuesOf(meal)?.copy(estimateError = null, estimateNote = null) }
     }
 
+    /** Sync changes a placeholder only while the user has left the description untouched. */
+    private fun MealEditorState.withSyncedMeal(meal: Meal): MealEditorState {
+        val original = requireNotNull(editing)
+        val draft = if (original.needsEstimate && !meal.needsEstimate) withNewEstimate(meal) else copy(editing = meal)
+        return if (name == original.name && original.hasPlaceholderName() &&
+            meal.name.isNotBlank() && !meal.hasPlaceholderName()) draft.copy(name = meal.name)
+        else draft
+    }
+
     /** Preserve unsaved text and attachments. Manual nutrition input always takes priority. */
     private fun MealEditorState.withNewEstimate(meal: Meal): MealEditorState {
         if (listOf(caloriesText, proteinText, fatText, carbsText).any { it.isNotBlank() }) return this
@@ -606,7 +619,7 @@ class NutritionViewModel(
         val state = _editor.value ?: return
         if (editorAthleteId != repo.currentAthleteId) { closeEditor(); return }
         if (!state.canSave) return
-        val name = state.name.trim().ifBlank { if (state.audioPath != null) "Голосовая запись еды" else "Фото еды" }
+        val name = state.name.trim().ifBlank { if (state.audioPath != null) MEAL_AUDIO_PLACEHOLDER else MEAL_PHOTO_PLACEHOLDER }
         val totals = state.totals ?: MacroTotals(0, 0.0, 0.0, 0.0)
         // Значения «на 100 г» сохраняем даже без веса порции — при дозаполнении веса они не потеряются
         val per100 = state.per100

@@ -71,12 +71,39 @@ class NutritionDeliveryTest {
     }
 
     private fun report(vararg items: JsonObject, owner: Long = 1, diary: String = settings.diaryId,
-                       device: String = session.deviceId) = deliveredReport(device, buildJsonObject {
-        put("format", "fitdiary-nutrition-delivery/1")
-        put("diaryId", diary)
-        put("athleteId", owner)
-        put("items", JsonArray(items.toList()))
-    }.toString())
+                       device: String = session.deviceId, format: String = "fitdiary-nutrition-delivery/1") =
+        deliveredReport(device, buildJsonObject {
+            put("format", format)
+            put("diaryId", diary)
+            put("athleteId", owner)
+            put("items", JsonArray(items.toList()))
+        }.toString())
+
+    private fun names(vararg items: JsonObject, owner: Long = 1, diary: String = settings.diaryId,
+                      device: String = session.deviceId) =
+        report(*items, owner = owner, diary = diary, device = device, format = "fitdiary-meal-names/1")
+
+    private fun nameItem(meal: Meal, name: String = "Омлет с сыром") = buildJsonObject {
+        put("mealId", meal.id)
+        put("fingerprint", NutritionRepository.nameFingerprint(meal))
+        put("name", name)
+    }
+
+    private fun voiceMeal(id: Long): Meal {
+        val media = MealMediaStore(context)
+        val file = media.createAudioFile().apply { writeBytes(MealMediaFixtures.wav()) }
+        return pending(id).copy(name = "Голосовая запись еды", audioPath = media.relativePath(file),
+            audioDurationMs = 1000)
+    }
+
+    private fun photoMeal(id: Long): Meal {
+        val media = MealMediaStore(context)
+        val file = media.fileFor("meal_photos/${UUID.randomUUID()}.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes(MealMediaFixtures.jpeg)
+        }
+        return pending(id).copy(name = "Фото еды", photoPath = media.relativePath(file))
+    }
 
     @Test fun syncFillsPortionTotalsOnceAndKeepsExistingWeightAndMedia() = runBlocking<Unit> {
         val media = MealMediaStore(context)
@@ -200,19 +227,154 @@ class NutritionDeliveryTest {
         assertThat(meals.dailyTotals(day, day)).containsExactly(DayNutritionTotal(day, 310, 26.0, 22.0, 2.0))
     }
 
-    @Test fun firstRunAfterUpgradeReadsPastLegacyPlanCursorThenResumesIncrementalPolling() = runBlocking<Unit> {
-        val meal = pending(1)
-        meals.insert(meal)
-        api.rows = List(10) { deliveredReport(session.deviceId, "Plain report") }
-        api.older = listOf(report(item(meal)))
-        // v1.19 advanced the cursor even when it could only understand training plans.
+    @Test fun nameFingerprintMatchesAnalystClientAndSurvivesNutritionChanges() {
+        val meal = pending(41).copy(athleteId = 2, timestamp = 1728000248123L, name = "Голосовая запись еды",
+            photoPath = "meal_photos/abc.jpg", audioPath = "meal_audio/def.wav", audioDurationMs = 1234)
+        val expected = "54f450340905d9cc9cbfbe36b79159f841fed5503b640579781d9eafb997d2e5"
+        assertThat(NutritionRepository.nameFingerprint(meal)).isEqualTo(expected)
+        assertThat(NutritionRepository.nameFingerprint(meal.copy(needsEstimate = false, servingG = 100.0,
+            calories = 155, proteinG = 13.0, fatG = 11.0, carbsG = 1.0))).isEqualTo(expected)
+    }
+
+    @Test fun namesAndTotalsApplyInEitherOrderAcrossPagesAndRepeatedDeliveries() = runBlocking<Unit> {
+        val voice = voiceMeal(1).copy(photoPath = photoMeal(1).photoPath)
+        val photo = photoMeal(2)
+        meals.insert(voice)
+        meals.insert(photo)
+        // One name arrives before its nutrition report, the other after it, on a different page.
+        api.rows = listOf(names(nameItem(voice)), report(item(photo))) +
+            List(8) { deliveredReport(session.deviceId, "Plain report") }
+        api.older = listOf(report(item(voice)), names(nameItem(photo, "Яичница")))
+        synchronize()
+        val saved = meals.getAllOnce()
+        assertThat(saved.map { it.name }).containsExactly("Омлет с сыром", "Яичница").inOrder()
+        assertThat(saved.map { it.needsEstimate }).containsExactly(false, false)
+        assertThat(saved[0].audioPath).isEqualTo(voice.audioPath)
+        assertThat(saved[0].photoPath).isEqualTo(voice.photoPath)
+        assertThat(saved[1].photoPath).isEqualTo(photo.photoPath)
+        assertThat(meals.dailyTotals(day, day)).containsExactly(DayNutritionTotal(day, 310, 26.0, 22.0, 2.0))
+
+        api.rows = listOf(names(nameItem(voice, "Другой завтрак"), nameItem(photo)), report(item(voice, 200)))
+        api.older = emptyList()
+        store.planError(session, "Refresh")
+        synchronize()
+        assertThat(meals.getAllOnce()).isEqualTo(saved)
+        assertThat(api.uploads).isEqualTo(1)
+    }
+
+    @Test fun renamePreservesExistingMacrosAndAnOpenEditorCannotBringThePlaceholderBack() = runBlocking<Unit> {
+        val original = voiceMeal(1).copy(needsEstimate = false, calories = 155, proteinG = 13.0, fatG = 11.0,
+            carbsG = 1.0, servingG = 75.0, caloriesPer100 = 207.0, proteinPer100 = 17.3,
+            fatPer100 = 14.7, carbsPer100 = 1.3)
+        meals.insert(original)
+        api.rows = listOf(names(nameItem(original)))
+        synchronize()
+        val renamed = original.copy(name = "Омлет с сыром")
+        assertThat(meals.getAllOnce()).containsExactly(renamed)
+
+        val repo = NutritionRepository(meals, database = db, mediaStore = MealMediaStore(context))
+        repo.updateMeal(original.copy(timestamp = original.timestamp + 60_000), expected = original)
+        val afterEdit = renamed.copy(timestamp = original.timestamp + 60_000)
+        assertThat(meals.getAllOnce()).containsExactly(afterEdit)
+        val manual = afterEdit.copy(name = "Домашний омлет")
+        repo.updateMeal(manual, expected = afterEdit)
+        assertThat(meals.getAllOnce()).containsExactly(manual)
+    }
+
+    @Test fun namesApplyOnlyToUnchangedPlaceholdersWithTheMatchingAttachment() = runBlocking<Unit> {
+        val voice = voiceMeal(1)
+        val photo = photoMeal(2)
+        val edited = voiceMeal(3)
+        val manual = photoMeal(4).copy(name = "Моя запись")
+        val missing = pending(5).copy(name = "Фото еды")
+        val wrongType = photoMeal(6).copy(name = "Голосовая запись еды")
+        val good = photoMeal(7)
+        listOf(voice, photo, edited, manual, missing, wrongType, good).forEach { meals.insert(it) }
+        api.rows = listOf(
+            names(nameItem(voice), nameItem(photo), nameItem(edited), nameItem(manual),
+                nameItem(missing), nameItem(wrongType), nameItem(good)),
+            report(item(edited)),
+        )
+        val newVoice = voiceMeal(1)
+        val newPhoto = photoMeal(2)
+        val renamed = edited.copy(name = "Каша")
+        meals.update(newVoice)
+        meals.update(newPhoto)
+        meals.update(renamed)
+        synchronize()
+        assertThat(meals.getAllOnce()).containsExactly(newVoice, newPhoto, renamed, manual, missing, wrongType,
+            good.copy(name = "Омлет с сыром"))
+        assertThat(meals.dailyTotals(day, day)).isEmpty()
+    }
+
+    @Test fun namesRequireTheCorrectDiaryDeviceAndProfileAndReadyStatus() = runBlocking<Unit> {
+        val own = voiceMeal(1)
+        val other = photoMeal(2).copy(athleteId = 2)
+        meals.insert(own)
+        meals.insert(other)
+        api.rows = listOf(
+            names(nameItem(own), owner = 2), names(nameItem(other), owner = 1),
+            names(nameItem(own), diary = UUID.randomUUID().toString()),
+            names(nameItem(own), device = UUID.randomUUID().toString()),
+            JsonObject(names(nameItem(own)) + ("status" to JsonPrimitive("draft"))),
+        )
+        synchronize()
+        assertThat(meals.getAllOnce()).containsExactly(own)
+        assertThat(meals.getAllOnce(2)).containsExactly(other)
+    }
+
+    @Test fun ignoresInvalidMealNamesAndMalformedRowsWithoutBlockingOtherReports() = runBlocking<Unit> {
+        val invalid = photoMeal(1)
+        val valid = voiceMeal(2)
+        meals.insert(invalid)
+        meals.insert(valid)
+        val limit = "🍋".repeat(50) // exactly 100 UTF-16 units
+        val row = nameItem(invalid)
+        api.rows = listOf("", " Омлет", "Омлет ", "А\nБ", "А\tБ", "А\u0000Б", "А\rБ", limit + "я",
+            "Голосовая запись еды", "Фото еды").map { names(nameItem(invalid, it)) }
+        api.older = listOf(
+            names(row, row),
+            names(JsonObject(row + ("calories" to JsonPrimitive(1)))),
+            names(JsonObject(row + ("fingerprint" to JsonPrimitive("a".repeat(64))))),
+            names(JsonObject(row + ("name" to JsonPrimitive(123)))),
+            names(nameItem(valid, limit)),
+        )
+        synchronize()
+        assertThat(meals.getAllOnce()).containsExactly(invalid, valid.copy(name = limit))
+    }
+
+    private fun writeLegacyCursor(nutritionRead: Boolean = false) {
         File(context.noBackupFilesDir, "fitdiary-plan-reports.json").writeText(buildJsonObject {
             put("accountId", session.accountId)
             put("headId", api.rows.first().getValue("id"))
             put("reports", JsonArray(emptyList()))
             put("dailyPriority", true)
             put("truncated", false)
+            if (nutritionRead) put("nutritionRead", true)
         }.toString())
+    }
+
+    @Test fun upgradeFromNutritionOnlyCacheFindsOlderNamesOnce() = runBlocking<Unit> {
+        val meal = photoMeal(1).copy(needsEstimate = false, calories = 230, proteinG = 20.0)
+        meals.insert(meal)
+        api.rows = List(10) { deliveredReport(session.deviceId, "Plain report") }
+        api.older = listOf(names(nameItem(meal)))
+        writeLegacyCursor(nutritionRead = true) // v1.20 ignored meal names.
+        synchronize()
+        assertThat(api.reads).isEqualTo(2)
+        assertThat(meals.getAllOnce()).containsExactly(meal.copy(name = "Омлет с сыром"))
+        store.planError(session, "Refresh")
+        synchronize()
+        assertThat(api.reads).isEqualTo(3)
+    }
+
+    @Test fun firstRunAfterUpgradeReadsPastLegacyPlanCursorThenResumesIncrementalPolling() = runBlocking<Unit> {
+        val meal = pending(1)
+        meals.insert(meal)
+        api.rows = List(10) { deliveredReport(session.deviceId, "Plain report") }
+        api.older = listOf(report(item(meal)))
+        // v1.19 advanced the cursor even when it could only understand training plans.
+        writeLegacyCursor()
         synchronize()
         assertThat(api.reads).isEqualTo(2)
         assertThat(meals.getAllOnce().single().calories).isEqualTo(155)

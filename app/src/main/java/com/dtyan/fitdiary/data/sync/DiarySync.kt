@@ -58,7 +58,6 @@ class DiarySync(
         ActivityRepository(database, clock = AndroidActivityClock(context))),
 ) {
     private val dailyImporter = AccountPlanImporter(database, plans, store, { settings.diaryId })
-    private val nutritionImporter = AccountNutritionImporter(database, store) { settings.diaryId }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val reportMutex = Mutex()
@@ -184,18 +183,20 @@ class DiarySync(
             val status = store.status.value
             val refreshedWhileQueued = requestedVersion != null && requestedVersion != status.reportsVersion
             val previous = store.planReports(session)
-            val useCache = previous.nutritionRead && (!force || refreshedWhileQueued) &&
+            val useCache = previous.inboxVersion == ReportHistory.INBOX_VERSION && (!force || refreshedWhileQueued) &&
                 recent(status.lastPlansAt) && status.planError == null
             store.setPlanRead(session, PlanRead.CHECKING)
             try {
                 if (!useCache) {
                     val reports = try {
-                        ReportHistory.fetch(session.deviceId, previous,
-                            onNutrition = { nutritionImporter.apply(it, session) }) { path ->
+                        val nutrition = AccountNutritionImporter(database, store, session) { settings.diaryId }
+                        val fetched = ReportHistory.fetch(session.deviceId, previous, onNutrition = nutrition::collect) { path ->
                             currentCoroutineContext().ensureActive()
                             require(current(session)) { "Подключение изменилось" }
                             api.request("GET", path, session.token)
                         }
+                        nutrition.commit()
+                        fetched
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: Exception) {
                         if (error !is SyncApiException || error.statusCode != 401) {

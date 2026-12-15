@@ -1,6 +1,7 @@
 package com.dtyan.fitdiary.ui.nutrition
 
 import android.content.Context
+import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.dtyan.fitdiary.MainDispatcherRule
@@ -9,6 +10,8 @@ import com.dtyan.fitdiary.data.ai.HttpResult
 import com.dtyan.fitdiary.data.ai.HttpTransport
 import com.dtyan.fitdiary.data.ai.NutritionEstimator
 import com.dtyan.fitdiary.data.db.AppDatabase
+import com.dtyan.fitdiary.data.db.MEAL_AUDIO_PLACEHOLDER
+import com.dtyan.fitdiary.data.db.MEAL_PHOTO_PLACEHOLDER
 import com.dtyan.fitdiary.data.repo.NutritionRepository
 import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.domain.MacroTotals
@@ -161,6 +164,63 @@ class NutritionViewModelTest {
         advanceUntilIdle()
         assertThat(repo.getAllOnce().single().calories).isEqualTo(170)
         assertThat(repo.getAllOnce().single().needsEstimate).isFalse()
+    }
+
+    @Test fun voicePlaceholderAndNutritionUpdateTogetherInOpenEditorAndSurviveSaving() = runTest {
+        val day = vm.selectedDay.value.toEpochDay()
+        repo.addMeal(day, MEAL_AUDIO_PLACEHOLDER, 0, 0.0, 0.0, 0.0, needsEstimate = true,
+            audioPath = "meal_audio/11111111-1111-1111-1111-111111111111.wav", audioDurationMs = 3000)
+        val note = repo.getAllOnce().single()
+        vm.openEditEditor(note)
+        advanceUntilIdle()
+        val titled = note.copy(name = "Гречка с курицей и салат", needsEstimate = false, calories = 325,
+            proteinG = 18.0, fatG = 9.0, carbsG = 43.0)
+        repo.updateMeal(titled)
+        advanceUntilIdle()
+        assertThat(vm.editor.value!!.name).isEqualTo(titled.name)
+        assertThat(vm.editor.value!!.totals).isEqualTo(MacroTotals(325, 18.0, 9.0, 43.0))
+        vm.saveEditor()
+        advanceUntilIdle()
+        assertThat(repo.getAllOnce().single()).isEqualTo(titled)
+    }
+
+    @Test fun restoredPhotoEditorGetsOnlyNewTitleAndPreservesManualCalories() = runTest {
+        val day = vm.selectedDay.value.toEpochDay()
+        repo.addMeal(day, MEAL_PHOTO_PLACEHOLDER, 210, 8.0, 5.0, 33.0,
+            photoPath = "meal_photos/22222222-2222-2222-2222-222222222222.jpg")
+        val meal = repo.getAllOnce().single()
+        vm.openEditEditor(meal)
+        vm.onEditorCaloriesChange("222")
+        val saved = SavedStateHandle(mapOf("mealDraft" to MealDraftCodec.encode(vm.editor.value!!)))
+        vm.closeEditor()
+        repo.updateMeal(meal.copy(name = "Каша с ягодами"))
+        val restored = NutritionViewModel(repo, settingsStore, savedState = saved)
+        advanceUntilIdle()
+        assertThat(restored.editor.value!!.name).isEqualTo("Каша с ягодами")
+        assertThat(restored.editor.value!!.caloriesText).isEqualTo("222")
+        restored.saveEditor()
+        advanceUntilIdle()
+        assertThat(repo.getAllOnce().single()).isEqualTo(meal.copy(name = "Каша с ягодами", calories = 222))
+    }
+
+    @Test fun parkedPhotoDraftKeepsManualTitleWhenNutritionAndAutoTitleArrive() = runTest {
+        val day = vm.selectedDay.value.toEpochDay()
+        repo.addMeal(day, MEAL_PHOTO_PLACEHOLDER, 0, 0.0, 0.0, 0.0, needsEstimate = true,
+            photoPath = "meal_photos/33333333-3333-3333-3333-333333333333.jpg")
+        val meal = repo.getAllOnce().single()
+        vm.openEditEditor(meal)
+        vm.onEditorNameChange("Моя овсянка")
+        vm.keepDraft()
+        advanceUntilIdle()
+        val titled = meal.copy(name = "Каша", needsEstimate = false, calories = 200,
+            proteinG = 7.0, fatG = 5.0, carbsG = 32.0)
+        repo.updateMeal(titled)
+        vm.openEditEditor(titled)
+        assertThat(vm.editor.value!!.name).isEqualTo("Моя овсянка")
+        assertThat(vm.editor.value!!.caloriesText).isEqualTo("200")
+        vm.saveEditor()
+        advanceUntilIdle()
+        assertThat(repo.getAllOnce().single()).isEqualTo(titled.copy(name = "Моя овсянка"))
     }
 
     // ---------- Добавление приёма ----------

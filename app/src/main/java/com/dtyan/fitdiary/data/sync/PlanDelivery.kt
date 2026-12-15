@@ -35,13 +35,14 @@ data class CachedPlanReports(
     val reports: List<JsonObject> = emptyList(),
     val truncated: Boolean = false,
     val dailyPriority: Boolean = false,
-    // Cursors written by 1.19 and earlier skipped nutrition reports. Replay history once on upgrade.
-    val nutritionRead: Boolean = false,
+    // Older clients advanced the cursor past deliveries they did not yet understand.
+    val inboxVersion: Int = 0,
 )
 data class FetchedReports(val latest: JsonObject, val plans: CachedPlanReports)
 
 /** Page through the initial history, then only through new reports on later polls. */
 object ReportHistory {
+    const val INBOX_VERSION = 2
     const val MAX_PLANS = 100
     const val MAX_CACHE_BYTES = 8 * 1024 * 1024
     private data class CachedRow(val id: String, val report: JsonObject, val bytes: Int, val owner: Pair<String, Long>?)
@@ -53,7 +54,7 @@ object ReportHistory {
         require(UUID.fromString(deviceId).toString() == deviceId)
         var cursor: String? = null
         val cursors = mutableSetOf<String>()
-        val cutoff = previous.headId.takeUnless { !previous.nutritionRead || previous.truncated && !previous.dailyPriority }
+        val cutoff = previous.headId.takeUnless { previous.inboxVersion != INBOX_VERSION || previous.truncated && !previous.dailyPriority }
         val found = mutableListOf<CachedRow>()
         val seen = mutableSetOf<String>()
         val newest = mutableMapOf<Pair<String, Long>, Revision>()
@@ -98,8 +99,7 @@ object ReportHistory {
                     if (!reachedPrevious && id != null && row["deviceId"]?.jsonPrimitive?.contentOrNull == deviceId) {
                         val body = row["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
                         when {
-                            // Apply newest first, before advancing the cursor. If the next page fails,
-                            // replay is safe because only identical, still-pending meals can be updated.
+                            // Newest first, including name-only deliveries for older, already calculated meals.
                             NutritionDelivery.isDelivery(body) -> onNutrition(row)
                             PlanDelivery.isDelivery(body) -> retain(id, row)
                         }
@@ -114,6 +114,6 @@ object ReportHistory {
         }
         previous.reports.forEach { row -> row["id"]?.jsonPrimitive?.contentOrNull?.let { retain(it, row) } }
         return FetchedReports(requireNotNull(latest), CachedPlanReports(head ?: previous.headId,
-            found.map { it.report }, truncated, dailyPriority = true, nutritionRead = true))
+            found.map { it.report }, truncated, dailyPriority = true, inboxVersion = INBOX_VERSION))
     }
 }
