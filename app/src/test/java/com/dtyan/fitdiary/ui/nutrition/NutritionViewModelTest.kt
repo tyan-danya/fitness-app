@@ -11,6 +11,7 @@ import com.dtyan.fitdiary.data.ai.NutritionEstimator
 import com.dtyan.fitdiary.data.db.AppDatabase
 import com.dtyan.fitdiary.data.repo.NutritionRepository
 import com.dtyan.fitdiary.domain.MealType
+import com.dtyan.fitdiary.domain.MacroTotals
 import com.dtyan.fitdiary.domain.Per100
 import com.dtyan.fitdiary.export.EstimateExchange
 import com.google.common.truth.Truth.assertThat
@@ -108,6 +109,58 @@ class NutritionViewModelTest {
         vm.onEditorProteinChange(protein)
         vm.onEditorFatChange(fat)
         vm.onEditorCarbsChange(carbs)
+    }
+
+    @Test fun periodTotalsExcludePendingAndDailyAverageUsesOnlyDaysWithAllMealsCounted() = runTest {
+        val end = 20_000L
+        repo.addMeal(end, "Овсянка", 100, 4.0, 3.0, 14.0)
+        repo.addMeal(end, "Чай", 20, 0.0, 0.0, 5.0)
+        repo.addMeal(end - 1, "Суп", 110, 6.0, 5.0, 9.0)
+        repo.addMeal(end - 1, "Пирог", 400, 5.0, 10.0, 73.0, needsEstimate = true)
+        repo.addMeal(end - 6, "Каша", 300, 10.0, 13.0, 36.0)
+        listOf(end - 7, end + 1).forEach { repo.addMeal(it, "Вне периода", 50, 1.0, 1.0, 1.0) }
+        val meals = repo.getAllOnce()
+        val stats = nutritionStats(meals, end, 7)
+        assertThat(stats.total).isEqualTo(MacroTotals(530, 20.0, 21.0, 64.0))
+        assertThat(stats.loggedDays).isEqualTo(3)
+        assertThat(stats.pending).isEqualTo(1)
+        assertThat(stats.completeDays).isEqualTo(2)
+        assertThat(stats.dailyAverage).isEqualTo(MacroTotals(210, 7.0, 8.0, 27.5))
+        assertThat(nutritionStats(meals, end, 30).total?.calories).isEqualTo(580)
+        val unknown = nutritionStats(meals.filter { it.needsEstimate }, end, 7)
+        assertThat(unknown.total).isNull()
+        assertThat(unknown.dailyAverage).isNull()
+    }
+
+    @Test fun pendingEditorReceivesEstimateWhilePreservingUnsavedNotesAndManualMacros() = runTest {
+        subscribeMeals()
+        val day = vm.selectedDay.value.toEpochDay()
+        repo.addMeal(day, "Суп", 0, 0.0, 0.0, 0.0, needsEstimate = true)
+        val pending = repo.getAllOnce().single()
+        val calculated = pending.copy(calories = 110, proteinG = 6.0, fatG = 5.0, carbsG = 9.0, needsEstimate = false,
+            servingG = 300.0, caloriesPer100 = 110.0 / 3, proteinPer100 = 2.0, fatPer100 = 5.0 / 3, carbsPer100 = 3.0)
+        vm.openEditEditor(pending)
+        vm.onEditorNameChange("Солянка")
+        advanceUntilIdle()
+        repo.updateMeal(calculated)
+        advanceUntilIdle()
+        assertThat(vm.editor.value!!.name).isEqualTo("Солянка")
+        assertThat(vm.editor.value!!.estimateLater).isFalse()
+        assertThat(vm.editor.value!!.totals).isEqualTo(MacroTotals(110, 6.0, 5.0, 9.0))
+        vm.saveEditor()
+        advanceUntilIdle()
+        assertThat(repo.getAllOnce().single()).isEqualTo(calculated.copy(name = "Солянка"))
+        repo.updateMeal(pending)
+        advanceUntilIdle()
+        vm.openEditEditor(pending)
+        vm.onEditorBasisChange(EntryBasis.TOTAL)
+        vm.onEditorCaloriesChange("170")
+        repo.updateMeal(calculated)
+        advanceUntilIdle()
+        vm.saveEditor()
+        advanceUntilIdle()
+        assertThat(repo.getAllOnce().single().calories).isEqualTo(170)
+        assertThat(repo.getAllOnce().single().needsEstimate).isFalse()
     }
 
     // ---------- Добавление приёма ----------

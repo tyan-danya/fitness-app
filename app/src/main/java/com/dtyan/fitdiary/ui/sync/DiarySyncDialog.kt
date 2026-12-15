@@ -30,6 +30,7 @@ import com.dtyan.fitdiary.data.sync.DiarySync
 import com.dtyan.fitdiary.data.sync.SyncLink
 import com.dtyan.fitdiary.data.sync.syncFailureMessage
 import com.dtyan.fitdiary.data.sync.PlanDelivery
+import com.dtyan.fitdiary.data.sync.NutritionDelivery
 import com.dtyan.fitdiary.ui.common.FitButton
 import com.dtyan.fitdiary.ui.common.SettingsPage
 import com.dtyan.fitdiary.ui.common.FitButtonKind
@@ -57,7 +58,10 @@ fun DiarySyncDialog(sync: DiarySync, onDismiss: () -> Unit) {
     val reports = remember(status.reportsVersion, status.signedIn) {
         if (!status.signedIn) emptyList() else runCatching {
             Json.parseToJsonElement(sync.store.reportsJson()).jsonObject["reports"]?.jsonArray
-                ?.map { it.jsonObject }?.filterNot { PlanDelivery.isDelivery(it["body"]?.jsonPrimitive?.content.orEmpty()) }.orEmpty()
+                ?.map { it.jsonObject }?.filterNot {
+                    val body = it["body"]?.jsonPrimitive?.content.orEmpty()
+                    PlanDelivery.isDelivery(body) || NutritionDelivery.isDelivery(body)
+                }.orEmpty()
         }.getOrDefault(emptyList())
     }
     if (showPlans) {
@@ -126,7 +130,7 @@ fun DiarySyncDialog(sync: DiarySync, onDismiss: () -> Unit) {
                 error = null; sync.scheduleSoon(immediate = true)
             }, modifier = Modifier.fillMaxWidth(), enabled = !status.busy && status.enabled && networkReady,
                 kind = FitButtonKind.Outlined)
-            Text("Сохраняется зеркало дневника этого телефона. Серверные разборы приходят отдельно и не меняют ваши записи. Автоматических запросов к платной модели нет.", style = MaterialTheme.typography.bodySmall)
+            Text("Готовые расчёты КБЖУ автоматически попадают в ожидающие карточки и в статистику. Если вы исправили запись после отправки, старый расчёт её не изменит. Платная модель автоматически не вызывается.", style = MaterialTheme.typography.bodySmall)
             HorizontalDivider()
             FitButton("Планы из аккаунта", { showPlans = true }, modifier = Modifier.fillMaxWidth(), kind = FitButtonKind.Outlined)
             Text("Разборы", style = MaterialTheme.typography.titleMedium)

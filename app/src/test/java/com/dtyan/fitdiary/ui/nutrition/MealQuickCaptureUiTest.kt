@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import com.dtyan.fitdiary.AppContainer
 import com.dtyan.fitdiary.FitDiaryApp
+import com.dtyan.fitdiary.domain.MealType
+import com.dtyan.fitdiary.ui.common.Format
 import com.dtyan.fitdiary.ui.theme.FitDiaryTheme
 import com.google.common.truth.Truth.assertThat
 import java.io.File
@@ -89,7 +91,7 @@ class MealQuickCaptureUiTest {
         compose.onNodeWithTag("meal-editor-save").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("meal-description").fetchSemanticsNodes().isEmpty() }
         waitFor("КБЖУ пока не рассчитаны")
-        compose.onNodeWithText("Итог неполный: без расчёта 1 приём").assertExists()
+        compose.onNodeWithText("Учтено 0 из 1 · без расчёта 1").assertExists()
         compose.onAllNodes(isDialog()).assertCountEquals(0)
         runBlocking(Dispatchers.IO) {
             val meal = container.nutritionRepository.getAllOnce(1).single()
@@ -99,9 +101,43 @@ class MealQuickCaptureUiTest {
         }
         capture("meal-pending-summary-320dp-font130")
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Синхронизация и разборы"))
-        compose.onNodeWithText("Записи сохранены без КБЖУ").assertExists()
+        compose.onNodeWithText("Подключите аккаунт для расчёта").assertExists()
         compose.onNodeWithText("Синхронизация и разборы").performScrollTo().assertIsDisplayed().performClick()
         compose.onNode(hasText("Синхронизация и разборы") and hasAnyAncestor(isDialog())).assertExists()
+    }
+
+    @Test fun arrivingEstimateUpdatesVisibleDailyAndPeriodStatsWithoutReopening() {
+        val repo = container.nutritionRepository
+        val today = java.time.LocalDate.now().toEpochDay()
+        val pending = runBlocking(Dispatchers.IO) {
+            repo.addMeal(today, "Каша", 0, 0.0, 0.0, 0.0, mealType = MealType.BREAKFAST, needsEstimate = true)
+            repo.getAllOnce().single()
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1.3f)) {
+                FitDiaryTheme(darkTheme = false) { NutritionScreen() }
+            }
+        }
+        waitFor("КБЖУ пока не рассчитаны")
+        compose.onNodeWithText("Статистика").performClick()
+        waitFor("Дней с записями 1 из 7")
+        runBlocking(Dispatchers.IO) {
+            repo.updateMeal(pending.copy(calories = 320, proteinG = 10.5, fatG = 12.0, carbsG = 45.0, needsEstimate = false))
+        }
+        waitFor("В среднем за день")
+        compose.onNodeWithText("30 дней").performScrollTo().performClick()
+        waitFor("Дней с записями 1 из 30")
+        capture("meal-period-stats-320dp-font130")
+        compose.onNodeWithText("Закрыть").performClick()
+        val settings = container.settings.settings.value
+        waitFor("320 / ${Format.kcal(settings.calorieGoal)} ккал")
+        compose.onNodeWithText("10,5 / ${settings.proteinGoalG} г").assertExists()
+        compose.onNodeWithText("12 / ${settings.fatGoalG} г").assertExists()
+        compose.onNodeWithText("45 / ${settings.carbGoalG} г").assertExists()
+        capture("meal-daily-stats-320dp-font130")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Каша"))
+        compose.onNodeWithText("Б 10,5 · Ж 12 · У 45 г").assertExists()
+        compose.onNodeWithText("Ждёт расчёта").assertDoesNotExist()
     }
 
     @Test fun recordingHasVisibleStop_andTranscriptNeverReplacesTypedDescription() {

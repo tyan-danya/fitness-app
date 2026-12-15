@@ -301,7 +301,7 @@ fun MealEditorSheet(
                 )
             }
 
-            // «Рассчитать позже»: сохранить без КБЖУ, потом выгрузить файл ассистенту
+            // «Рассчитать позже»: сохранить заметку до получения расчёта.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -312,7 +312,7 @@ fun MealEditorSheet(
                 Column {
                     Text("Рассчитать позже", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        text = "Оставить расчёт на потом",
+                        text = "Синхронизация заполнит КБЖУ после разбора. До этого запись не входит в итог.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

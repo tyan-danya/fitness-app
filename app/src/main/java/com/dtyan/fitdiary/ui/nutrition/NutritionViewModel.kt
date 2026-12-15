@@ -30,7 +30,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -59,7 +62,7 @@ data class MealEditorState(
     val proteinText: String = "",
     val fatText: String = "",
     val carbsText: String = "",
-    /** «Рассчитать позже»: сохранить без КБЖУ и выгрузить в файл для ассистента. */
+    /** Не включать запись в итоги до получения расчёта. */
     val estimateLater: Boolean = false,
     val estimating: Boolean = false,
     val estimateError: String? = null,
@@ -96,11 +99,16 @@ data class MealEditorState(
         get() {
             if (basis != EntryBasis.PER_100G) return null
             val kcal = parseNumber(caloriesText)?.takeIf { it >= 0 } ?: return null
+            // A portion from a report can have repeating ratios. Editing its title or weight
+            // should not round the original ratios to the one decimal shown in the fields.
+            val saved = editing?.per100
+            fun unrounded(text: String, value: Double?): Double? =
+                value?.takeIf { text == Format.weight(it) }
             return Per100(
-                kcal = kcal,
-                proteinG = parseNumber(proteinText) ?: 0.0,
-                fatG = parseNumber(fatText) ?: 0.0,
-                carbsG = parseNumber(carbsText) ?: 0.0,
+                kcal = unrounded(caloriesText, saved?.kcal) ?: kcal,
+                proteinG = unrounded(proteinText, saved?.proteinG) ?: parseNumber(proteinText) ?: 0.0,
+                fatG = unrounded(fatText, saved?.fatG) ?: parseNumber(fatText) ?: 0.0,
+                carbsG = unrounded(carbsText, saved?.carbsG) ?: parseNumber(carbsText) ?: 0.0,
             )
         }
 
@@ -173,6 +181,9 @@ class NutritionViewModel(
 
     private val _selectedDay = MutableStateFlow(savedState.get<Long>("mealDay")?.let(LocalDate::ofEpochDay) ?: LocalDate.now())
     val selectedDay: StateFlow<LocalDate> = _selectedDay.asStateFlow()
+
+    /** Collect only while the period summary is open. */
+    internal val mealHistory = repo.observeAllMeals()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val meals: StateFlow<List<Meal>> = _selectedDay
@@ -278,6 +289,20 @@ class NutritionViewModel(
 
     init {
         viewModelScope.launch { _editor.collect { persistDraft() } }
+        // A sync may finish while the user is still editing a note. Watch only that pending entry.
+        viewModelScope.launch {
+            _editor.map { state -> state?.editing?.takeIf { it.needsEstimate && !state.saving } }
+                .distinctUntilChanged().collectLatest { original ->
+                    if (original == null) return@collectLatest
+                    meals.collect { rows ->
+                        val updated = rows.find { it.id == original.id && it.athleteId == original.athleteId &&
+                            it.epochDay == original.epochDay && it.timestamp == original.timestamp && !it.needsEstimate }
+                        if (updated != null) _editor.update { state ->
+                            if (state?.editing == original && !state.saving) state.withNewEstimate(updated) else state
+                        }
+                    }
+                }
+        }
         _editor.value?.takeIf { it.recording }?.let { draft ->
             _editor.value = draft.copy(recording = false, mediaBusy = true)
             viewModelScope.launch {
@@ -359,7 +384,10 @@ class NutritionViewModel(
         closeEditor()
         invalidateEstimate()
         editorAthleteId = meal.athleteId
-        _editor.value = readParked(meal.epochDay, meal.id)?.copy(editing = meal) ?: MealEditorState(editing = meal, mealType = meal.mealType,
+        _editor.value = readParked(meal.epochDay, meal.id)?.let { draft ->
+            if (draft.editing?.needsEstimate == true && !meal.needsEstimate) draft.withNewEstimate(meal)
+            else draft.copy(editing = meal)
+        } ?: MealEditorState(editing = meal, mealType = meal.mealType,
             photoPath = meal.photoPath, audioPath = meal.audioPath, audioDurationMs = meal.audioDurationMs,
             ownerId = meal.athleteId, epochDay = meal.epochDay, manualExpanded = !meal.needsEstimate).withValuesOf(meal)
     }
@@ -392,7 +420,10 @@ class NutritionViewModel(
     }
     fun onEditorMealTypeChange(type: MealType) = changeDraft { it.copy(mealType = type) }
     fun onEditorServingChange(value: String) = changeDraft { it.copy(servingText = value) }
-    fun onEditorCaloriesChange(value: String) { invalidateEstimate(); changeDraft { it.copy(caloriesText = value) } }
+    fun onEditorCaloriesChange(value: String) {
+        invalidateEstimate()
+        changeDraft { it.copy(caloriesText = value, estimateLater = it.estimateLater && value.isBlank()) }
+    }
     fun onEditorProteinChange(value: String) { invalidateEstimate(); changeDraft { it.copy(proteinText = value) } }
     fun onEditorFatChange(value: String) { invalidateEstimate(); changeDraft { it.copy(fatText = value) } }
     fun onEditorCarbsChange(value: String) { invalidateEstimate(); changeDraft { it.copy(carbsText = value) } }
@@ -534,6 +565,14 @@ class NutritionViewModel(
         _editor.update { it?.withValuesOf(meal)?.copy(estimateError = null, estimateNote = null) }
     }
 
+    /** Preserve unsaved text and attachments. Manual nutrition input always takes priority. */
+    private fun MealEditorState.withNewEstimate(meal: Meal): MealEditorState {
+        if (listOf(caloriesText, proteinText, fatText, carbsText).any { it.isNotBlank() }) return this
+        return withValuesOf(meal).copy(editing = meal, name = name, servingText = servingText.ifBlank {
+            meal.servingG?.let(::numberText).orEmpty()
+        }, manualExpanded = true, estimateNote = "КБЖУ получены из разбора. Проверьте их, если меняли порцию или состав.")
+    }
+
     private fun MealEditorState.withValuesOf(meal: Meal): MealEditorState {
         val serving = meal.servingG?.let(::numberText) ?: ""
         val base = copy(name = meal.name, servingText = serving, estimateLater = meal.needsEstimate)
@@ -617,6 +656,7 @@ class NutritionViewModel(
                         photoPath = state.photoPath, audioPath = state.audioPath, audioDurationMs = state.audioDurationMs,
                     ),
                     athleteId = athleteId,
+                    expected = existing,
                 )
             }
             if (_editor.value?.draftId == state.draftId) {

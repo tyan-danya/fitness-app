@@ -58,6 +58,7 @@ class DiarySync(
         ActivityRepository(database, clock = AndroidActivityClock(context))),
 ) {
     private val dailyImporter = AccountPlanImporter(database, plans, store, { settings.diaryId })
+    private val nutritionImporter = AccountNutritionImporter(database, store) { settings.diaryId }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val reportMutex = Mutex()
@@ -182,12 +183,15 @@ class DiarySync(
             if (!current(session)) return
             val status = store.status.value
             val refreshedWhileQueued = requestedVersion != null && requestedVersion != status.reportsVersion
-            val useCache = (!force || refreshedWhileQueued) && recent(status.lastPlansAt) && status.planError == null
+            val previous = store.planReports(session)
+            val useCache = previous.nutritionRead && (!force || refreshedWhileQueued) &&
+                recent(status.lastPlansAt) && status.planError == null
             store.setPlanRead(session, PlanRead.CHECKING)
             try {
                 if (!useCache) {
                     val reports = try {
-                        ReportHistory.fetch(session.deviceId, store.planReports(session)) { path ->
+                        ReportHistory.fetch(session.deviceId, previous,
+                            onNutrition = { nutritionImporter.apply(it, session) }) { path ->
                             currentCoroutineContext().ensureActive()
                             require(current(session)) { "Подключение изменилось" }
                             api.request("GET", path, session.token)

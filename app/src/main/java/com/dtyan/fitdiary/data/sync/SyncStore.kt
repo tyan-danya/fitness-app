@@ -195,7 +195,8 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
                 require(rows.size <= ReportHistory.MAX_PLANS)
                 CachedPlanReports(root["headId"]?.jsonPrimitive?.contentOrNull, rows,
                     root["truncated"]?.jsonPrimitive?.booleanOrNull == true,
-                    root["dailyPriority"]?.jsonPrimitive?.booleanOrNull == true)
+                    root["dailyPriority"]?.jsonPrimitive?.booleanOrNull == true,
+                    root["nutritionRead"]?.jsonPrimitive?.booleanOrNull == true)
             }
         }.getOrDefault(CachedPlanReports())
         memoryPlans = session.accountId to result
@@ -209,6 +210,7 @@ class SyncStore(context: Context, private val cipher: SecretCipher = DeviceSecre
             put("accountId", session.accountId); put("headId", result.plans.headId)
             put("reports", JsonArray(result.plans.reports)); put("truncated", result.plans.truncated)
             put("dailyPriority", result.plans.dailyPriority)
+            put("nutritionRead", result.plans.nutritionRead)
         }.toString().toByteArray(Charsets.UTF_8)
         require(text.size <= ReportHistory.MAX_CACHE_BYTES)
         val output = planFile.startWrite()

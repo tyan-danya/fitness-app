@@ -81,10 +81,13 @@ class NutritionRepository(
     suspend fun getMeal(id: Long, athleteId: Long = currentAthleteId): Meal? =
         mealDao.getByIds(listOf(id), athleteId).firstOrNull()
 
-    suspend fun updateMeal(meal: Meal, athleteId: Long = currentAthleteId) {
+    suspend fun updateMeal(meal: Meal, athleteId: Long = currentAthleteId, expected: Meal? = null) {
         require(meal.athleteId == athleteId) { "Приём пищи принадлежит другому профилю" }
         val previous = inTransaction {
             val old = requireNotNull(getMeal(meal.id, athleteId)) { "Приём пищи уже удалён" }
+            require(!(expected?.needsEstimate == true && meal.needsEstimate && !old.needsEstimate)) {
+                "КБЖУ уже рассчитаны. Откройте запись заново, чтобы сохранить изменения"
+            }
             validateAttachments(meal)
             mealDao.update(meal)
             old

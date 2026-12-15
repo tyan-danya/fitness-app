@@ -6,6 +6,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 from datetime import date
+from decimal import Decimal
 import getpass
 import hashlib
 import json
@@ -22,11 +23,12 @@ import uuid
 
 # This module is deliberately stdlib-only; importing it does not import FastAPI or a server app.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
-from fitdiary_sync.archive import MAX_ZIP, InvalidArchive, validate_archive
+from fitdiary_sync.archive import MAX_DIARY, MAX_ZIP, InvalidArchive, validate_archive
 
 DEFAULT_URL = "https://xn--b1aadfqb1a2ahe.xn--p1ai/api/fitdiary/v1"
 DEFAULT_CONFIG = Path.home() / ".codex" / "fitdiary-sync.json"
 MAX_JSON = 4 * 1024 * 1024
+NUTRITION_FORMAT = "fitdiary-nutrition-delivery/1"
 SHA = re.compile(r"[a-f0-9]{64}\Z")
 KEY = re.compile(r"fd_analyst_[A-Za-z0-9_-]{32,128}\Z")
 DAILY_KEY = re.compile(r"daily-queue-([0-9]{8})(?:-[0-9]{3})?\Z")
@@ -394,13 +396,13 @@ def validate_daily_queue(plan: dict) -> None:
         require(url.scheme == "https" and url.hostname and url.username is None, "Для источника нужна HTTPS-ссылка.")
 
 
-def queue_status(client: HttpClient, device: str, diary_id: str, athlete_id: int) -> dict:
+def report_envelopes(client: HttpClient, device: str, diary_id: str, athlete_id: int):
+    """Yield only structured reports addressed to this device, diary and athlete, newest first."""
     device, diary_id = identifier(device), identifier(diary_id)
     if type(athlete_id) is not int or not 1 <= athlete_id < 2**63:
         raise ClientError("Нужен положительный числовой ID профиля.")
     base = f"/reports?deviceId={device}&limit=10"
     path, seen_cursors = base, set()
-    best = {"id": None, "plan": None}
     while True:
         page = client.json(path)
         if not isinstance(page.get("reports"), list) or "nextCursor" not in page:
@@ -410,25 +412,171 @@ def queue_status(client: HttpClient, device: str, diary_id: str, athlete_id: int
                 continue
             try:
                 envelope = json.loads(report.get("body", ""))
-                if (not isinstance(envelope, dict) or set(envelope) != {"format", "diaryId", "athleteId", "plan"}
-                        or envelope["format"] != "fitdiary-plan-delivery/1" or envelope["diaryId"] != diary_id
-                        or type(envelope["athleteId"]) is not int or envelope["athleteId"] != athlete_id):
+                if (not isinstance(envelope, dict) or envelope.get("diaryId") != diary_id
+                        or type(envelope.get("athleteId")) is not int or envelope["athleteId"] != athlete_id):
                     continue
-                plan = envelope["plan"]
-                validate_daily_queue(plan)
                 report_id = identifier(report.get("id"))
+                if envelope.get("format") == NUTRITION_FORMAT:
+                    checksum(report.get("sourceSnapshotSha256"))
+                    if report_id != report["id"]:
+                        continue
             except (ClientError, TypeError, ValueError, RecursionError):
                 continue
-            # Pages are newest first. On equal revision keep the first publication encountered.
-            if best["plan"] is None or plan["key"] > best["plan"]["key"]:
-                best = {"id": report_id, "plan": plan}
+            yield report_id, envelope
         if page["nextCursor"] is None:
-            return best
+            return
         cursor = identifier(page["nextCursor"])
         if cursor in seen_cursors:
             raise ClientError("Сервер повторил указатель страницы отчётов.")
         seen_cursors.add(cursor)
         path = f"{base}&before={cursor}"
+
+
+def queue_status(client: HttpClient, device: str, diary_id: str, athlete_id: int) -> dict:
+    best = {"id": None, "plan": None}
+    for report_id, envelope in report_envelopes(client, device, diary_id, athlete_id):
+        if set(envelope) != {"format", "diaryId", "athleteId", "plan"} or envelope["format"] != "fitdiary-plan-delivery/1":
+            continue
+        plan = envelope["plan"]
+        try:
+            validate_daily_queue(plan)
+        except (ClientError, TypeError, ValueError, RecursionError):
+            continue
+        # Pages are newest first. On equal revision keep the first publication encountered.
+        if best["plan"] is None or plan["key"] > best["plan"]["key"]:
+            best = {"id": report_id, "plan": plan}
+    return best
+
+
+def meal_fingerprint(meal: dict) -> str:
+    """NutritionRepository.fingerprint: Room Double fields, JVM null/boolean and UTF-16 lengths."""
+    def number(value):
+        if value is None:
+            return None
+        if type(value) not in (float, int) or not -1e100 < value < 1e100:
+            raise ClientError("Некорректное число в приёме пищи.")
+        value = float(value)
+        if value == 0 or 1e-3 <= abs(value) < 1e7:
+            return str(value)
+        mantissa, exponent = format(Decimal(str(value)).normalize(), "E").split("E")
+        return (mantissa if "." in mantissa else mantissa + ".0") + "E" + str(int(exponent))
+
+    fields = (meal["id"], meal["athleteId"], meal["epochDay"], meal["timestamp"], meal["name"],
+              meal["calories"], number(meal["proteinG"]), number(meal["fatG"]), number(meal["carbsG"]),
+              meal["mealType"], number(meal.get("servingG")), number(meal.get("caloriesPer100")),
+              number(meal.get("proteinPer100")), number(meal.get("fatPer100")), number(meal.get("carbsPer100")),
+              "true" if meal["needsEstimate"] else "false",
+              meal.get("photoPath"), meal.get("audioPath"), meal.get("audioDurationMs"))
+    strings = ("null" if v is None else str(v) for v in fields)
+    text = "".join(f"{len(s.encode('utf-16-le')) // 2}:{s}" for s in strings)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def pending_meals(diary: dict, athlete_id: int) -> dict:
+    diary_id = identifier(diary["settings"]["diaryId"])
+    if (type(athlete_id) is not int or not 1 <= athlete_id < 2**63 or not any(
+            type(row.get("id")) is int and row["id"] == athlete_id and row.get("isArchived") == 0
+            for row in diary["tables"]["athletes"])):
+        raise ClientError("В указанном снимке нет такого активного профиля.")
+    items = []
+    seen = set()
+    for meal in diary["tables"]["meals"]:
+        if type(meal.get("athleteId")) is not int or meal["athleteId"] != athlete_id:
+            continue
+        mid = meal["id"]
+        if type(mid) is not int or not 1 <= mid < 2**63 or mid in seen:
+            raise ClientError("Некорректный или повторный ID приёма пищи.")
+        seen.add(mid)
+        if meal.get("needsEstimate") == 1:
+            items.append({"mealId": mid, "fingerprint": meal_fingerprint(meal),
+                          "epochDay": meal["epochDay"], "servingG": meal.get("servingG")})
+    return {"diaryId": diary_id, "athleteId": athlete_id, "items": items}
+
+
+def validate_nutrition_items(items) -> None:
+    """Match NutritionDelivery.parse. A malformed row invalidates the entire delivery."""
+    def within(value, upper):
+        return type(value) in (float, int) and 0 <= value <= upper
+
+    if not isinstance(items, list) or not 1 <= len(items) <= 100:
+        raise ClientError("Нужен список из 1–100 приёмов пищи.")
+    required = {"mealId", "fingerprint", "calories", "proteinG", "fatG", "carbsG"}
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict) or set(item) not in (required, required | {"servingG"}):
+            raise ClientError("Неверный набор полей в оценке КБЖУ.")
+        mid = item["mealId"]
+        if type(mid) is not int or not 1 <= mid < 2**63 or mid in seen:
+            raise ClientError("Некорректный или повторный ID приёма пищи.")
+        seen.add(mid)
+        checksum(item["fingerprint"])
+        if "servingG" in item and (not within(item["servingG"], 100000) or item["servingG"] == 0):
+            raise ClientError("Некорректный вес порции.")
+        kcal = item["calories"]
+        if (type(kcal) is not int or not 0 <= kcal <= 20000 or
+                any(not within(item[key], 5000) for key in ("proteinG", "fatG", "carbsG"))):
+            raise ClientError("КБЖУ вне допустимого диапазона. Нужны итоговые значения за порцию.")
+
+
+def check_nutrition_match(item: dict, pending: dict) -> None:
+    """Match MealEstimate.applyTo. Preserve manual weights and check each portion independently."""
+    original = pending.get(item["mealId"])
+    if not original or item["fingerprint"] != original["fingerprint"]:
+        raise ClientError("Приём изменён, уже рассчитан или не принадлежит профилю.")
+    grams = item.get("servingG", original["servingG"])
+    if grams is None or not 0 < grams <= 100000 or original["servingG"] not in (None, grams):
+        raise ClientError("Укажите вес порции в граммах, сохранив введённый пользователем вес.")
+    if item["calories"] / grams * 100 > 1000 or any(item[key] > grams for key in ("proteinG", "fatG", "carbsG")):
+        raise ClientError("КБЖУ не соответствуют весу порции.")
+
+
+def pending_nutrition(args, client: HttpClient | None = None) -> dict:
+    path = args.diary_file
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_DIARY:
+        raise ClientError("Нужен файл diary.json из проверенного снимка.")
+    result = pending_meals(json.loads(path.read_text(encoding="utf-8-sig")), args.athlete_id)
+    if client is not None and result["items"]:
+        pending = {i["mealId"]: i for i in result["items"]}
+        for _, delivery in report_envelopes(client, args.device, result["diaryId"], args.athlete_id):
+            if set(delivery) != {"format", "diaryId", "athleteId", "items"} or delivery["format"] != NUTRITION_FORMAT:
+                continue
+            # A newer diary snapshot does not invalidate estimates for unchanged individual meals.
+            items = delivery["items"]
+            try:
+                validate_nutrition_items(items)
+            except ClientError:
+                continue
+            for item in items:
+                try:
+                    check_nutrition_match(item, pending)
+                except ClientError:
+                    continue
+                del pending[item["mealId"]]
+            if not pending:
+                break
+        result["items"] = list(pending.values())
+    return result
+
+
+def publish_nutrition(client: HttpClient, args) -> dict:
+    device, sha = identifier(args.device), checksum(args.snapshot_sha)
+    path = args.estimates_file
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 100_000:
+        raise ClientError("Нужен файл оценок КБЖУ в формате UTF-8 до 100000 байт.")
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    if (not isinstance(payload, dict) or set(payload) != {"diaryId", "athleteId", "items"} or
+            type(payload["athleteId"]) is not int or payload["athleteId"] != args.athlete_id):
+        raise ClientError("Файл КБЖУ не соответствует формату или профилю.")
+    validate_nutrition_items(payload["items"])
+    diary = client.json(f"/devices/{device}/snapshot/diary?sha256={sha}", limit=MAX_DIARY)
+    pending = pending_meals(diary, args.athlete_id)
+    if payload["diaryId"] != pending["diaryId"]:
+        raise ClientError("Расчёт предназначен для другого дневника.")
+    by_id = {i["mealId"]: i for i in pending["items"]}
+    for item in payload["items"]:
+        check_nutrition_match(item, by_id)
+    body = json.dumps({"format": NUTRITION_FORMAT, **payload}, allow_nan=False, separators=(",", ":"))
+    return send_report(client, args, args.title, body)
 
 
 def publish_plan(client: HttpClient, args) -> dict:
@@ -502,11 +650,24 @@ def main(argv=None, *, vault=None, opener=None) -> int:
         plan.add_argument("--device", required=True); plan.add_argument("--snapshot-sha", required=True)
         plan.add_argument("--athlete-id", type=int, required=True)
         plan.add_argument("--plan-file", type=Path, required=True); plan.add_argument("--id", required=True)
+        pending = commands.add_parser("pending-nutrition", help="Ожидающие записи из локального diary.json")
+        pending.add_argument("--diary-file", type=Path, required=True)
+        pending.add_argument("--athlete-id", type=int, required=True)
+        pending.add_argument("--device", help="Сверить с сервером и исключить уже отправленные оценки")
+        nutrition = commands.add_parser("publish-nutrition", help="Отправить КБЖУ за порции по снимку")
+        nutrition.add_argument("--device", required=True)
+        nutrition.add_argument("--snapshot-sha", required=True)
+        nutrition.add_argument("--athlete-id", type=int, required=True)
+        nutrition.add_argument("--estimates-file", type=Path, required=True)
+        nutrition.add_argument("--id", required=True)
+        nutrition.add_argument("--title", required=True)
         args = parser.parse_args(argv)
-        vault = vault or WindowsVault()
-        if args.command == "configure":
-            result = configure(args, vault, opener)
+        if args.command == "pending-nutrition" and args.device is None:
+            result = pending_nutrition(args)
+        elif args.command == "configure":
+            result = configure(args, vault or WindowsVault(), opener)
         else:
+            vault = vault or WindowsVault()
             config = config_load(args.config)
             client = HttpClient(config["base_url"], vault.read(config["credential_target"]), opener)
             if args.command == "me":
@@ -523,6 +684,10 @@ def main(argv=None, *, vault=None, opener=None) -> int:
                 result = queue_status(client, args.device, args.diary_id, args.athlete_id)
             elif args.command == "publish-plan":
                 result = publish_plan(client, args)
+            elif args.command == "pending-nutrition":
+                result = pending_nutrition(args, client)
+            elif args.command == "publish-nutrition":
+                result = publish_nutrition(client, args)
             else:
                 result = publish(client, args)
         print(json.dumps(result, ensure_ascii=False, indent=2))

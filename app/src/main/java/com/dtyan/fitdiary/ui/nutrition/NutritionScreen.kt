@@ -8,7 +8,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
@@ -32,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.HourglassTop
@@ -159,6 +159,7 @@ fun NutritionScreen(
     val importPreview by vm.importPreview.collectAsStateWithLifecycle()
 
     var goalsDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var statsOpen by rememberSaveable { mutableStateOf(false) }
     var aiDialogOpen by rememberSaveable { mutableStateOf(false) }
     var syncDialogOpen by rememberSaveable { mutableStateOf(false) }
     // id приёма, для которого открыт диалог удаления; -1 — диалог закрыт
@@ -292,9 +293,10 @@ fun NutritionScreen(
                 modifier = Modifier.padding(horizontal = FitDimens.ScreenPadding, vertical = 4.dp),
             )
             MealList(
-                meals = meals,
+                meals = meals.filter { it.epochDay == selectedDay.toEpochDay() },
                 settings = settings,
                 onGoals = { goalsDialogOpen = true },
+                onStats = { statsOpen = true },
                 onOpenSync = { syncDialogOpen = true },
                 hasDraft = hasDraft,
                 onNew = { vm.openAddEditor() },
@@ -332,6 +334,10 @@ fun NutritionScreen(
     }
 
     if (syncDialogOpen) DiarySyncDialog(container.diarySync) { syncDialogOpen = false }
+    if (statsOpen) {
+        val history by vm.mealHistory.collectAsStateWithLifecycle(initialValue = null)
+        NutritionStatsDialog(selectedDay, history) { statsOpen = false }
+    }
 
     if (goalsDialogOpen) {
         GoalsDialog(
@@ -408,6 +414,7 @@ private fun MealList(
     meals: List<Meal>,
     settings: SettingsStore.Settings,
     onGoals: () -> Unit,
+    onStats: () -> Unit,
     onOpenSync: () -> Unit,
     hasDraft: Boolean,
     onVoice: () -> Unit,
@@ -520,7 +527,7 @@ private fun MealList(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "summary") {
-                DaySummaryCard(meals = meals, settings = settings, onGoals = onGoals)
+                DaySummaryCard(meals, settings, onGoals, onStats)
             }
             item(key = "capture") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -662,15 +669,27 @@ private fun EmptySectionHint(
 }
 
 @Composable
-private fun DaySummaryCard(meals: List<Meal>, settings: SettingsStore.Settings, onGoals: () -> Unit) {
+private fun DaySummaryCard(
+    meals: List<Meal>,
+    settings: SettingsStore.Settings,
+    onGoals: () -> Unit,
+    onStats: () -> Unit,
+) {
     val calculated = meals.filterNot { it.needsEstimate }
     val pending = meals.size - calculated.size
     val calories = calculated.sumOf { it.calories }
     val goal = settings.calorieGoal.coerceAtLeast(1)
-    var macrosExpanded by rememberSaveable { mutableStateOf(false) }
-
-    FitCard(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Text("Энергия за день", style = MaterialTheme.typography.titleMedium)
+    FitCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("За день", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = onStats) {
+                Icon(Icons.Rounded.BarChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("Статистика", Modifier.padding(start = 4.dp))
+            }
+            IconButton(onClick = onGoals) {
+                Icon(Icons.Rounded.Tune, contentDescription = "Цели на день")
+            }
+        }
         if (calculated.isNotEmpty() || meals.isEmpty()) {
             Text("${formatKcal(calories)} / ${formatKcal(goal)} ккал", style = MaterialTheme.typography.headlineSmall)
             LinearProgressIndicator(progress = { (calories.toFloat() / goal).coerceIn(0f, 1f) },
@@ -678,28 +697,30 @@ private fun DaySummaryCard(meals: List<Meal>, settings: SettingsStore.Settings, 
         } else {
             Text("КБЖУ пока не рассчитаны", style = MaterialTheme.typography.titleMedium)
         }
-        Text(when {
-            pending > 0 -> "Итог неполный: без расчёта $pending ${Format.plural(pending, "приём", "приёма", "приёмов")}"
-            meals.isEmpty() -> "Пока нет записей"
-            else -> "По всем записям дня"
-        }, style = MaterialTheme.typography.bodySmall)
-        if (macrosExpanded) {
+        if (calculated.isNotEmpty()) {
             MacroBar("Белки", calculated.sumOf { it.proteinG }, settings.proteinGoalG, fitAccents.protein)
             MacroBar("Жиры", calculated.sumOf { it.fatG }, settings.fatGoalG, fitAccents.fat)
             MacroBar("Углеводы", calculated.sumOf { it.carbsG }, settings.carbGoalG, fitAccents.carbs)
-            FitButton("Цели на день", onGoals, kind = FitButtonKind.Outlined, compact = true, icon = Icons.Rounded.Tune)
         }
-        FitButton(if (macrosExpanded) "Скрыть БЖУ" else "БЖУ и цели", { macrosExpanded = !macrosExpanded },
-            kind = FitButtonKind.Plain, compact = true)
+        Text(when {
+            pending > 0 -> "Учтено ${calculated.size} из ${meals.size} · без расчёта $pending"
+            meals.isEmpty() -> "Пока нет записей"
+            else -> "Учтены все записи. КБЖУ из разбора приблизительны."
+        }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-/** A saved note is complete as a diary entry; analysis is an optional next action. */
 @Composable
 private fun PendingEstimatesCard(onOpenSync: () -> Unit) {
+    val sync by LocalContext.current.appContainer.diarySync.store.status.collectAsStateWithLifecycle()
     FitCard(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Text("Записи сохранены без КБЖУ", style = MaterialTheme.typography.titleSmall)
-        Text("После синхронизации можно запросить разбор у ассистента.",
+        Text(when {
+            !sync.signedIn -> "Подключите аккаунт для расчёта"
+            !sync.enabled -> "Синхронизация выключена"
+            sync.busy -> "Синхронизируем дневник…"
+            else -> "Ожидаем расчёт КБЖУ"
+        }, style = MaterialTheme.typography.titleSmall)
+        Text("Когда разбор будет готов, синхронизация автоматически заполнит КБЖУ в карточках и обновит итоги.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FitButton("Синхронизация и разборы", onOpenSync, Modifier.fillMaxWidth(),
             kind = FitButtonKind.Plain, compact = true)
@@ -713,33 +734,12 @@ private fun MacroBar(
     goalG: Int,
     barColor: Color,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Точка-индикатор в цвете макроса — визуально связывает подпись с полоской ниже
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(barColor),
-            )
-            Text(
-                text = label,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text("${Format.weight(valueG)} / $goalG г", style = MaterialTheme.typography.titleSmall)
         }
-        Text(
-            text = "${Format.weight(valueG)}/$goalG г",
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-        )
         val fraction by animateFloatAsState(
             targetValue = (valueG / goalG.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f),
             label = "macroProgress",
@@ -813,23 +813,19 @@ private fun MealCard(
                 if (attachments.isNotEmpty()) Text(attachments, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (meal.needsEstimate) {
-                    StatusPill("ждёт расчёта КБЖУ", icon = Icons.Rounded.HourglassTop)
+                    StatusPill("Ждёт расчёта", icon = Icons.Rounded.HourglassTop)
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "${formatKcal(meal.calories)} ккал",
-                            modifier = Modifier.alignByBaseline(),
                             style = MaterialTheme.typography.titleSmall,
                             color = fitAccents.nutrition,
                         )
                         Text(
                             text = "Б ${Format.weight(meal.proteinG)} · Ж ${Format.weight(meal.fatG)}" +
-                                " · У ${Format.weight(meal.carbsG)}",
-                            modifier = Modifier.alignByBaseline(),
+                                " · У ${Format.weight(meal.carbsG)} г",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

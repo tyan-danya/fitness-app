@@ -23,6 +23,19 @@ from fitdiary_sync.archive import TABLES, validate_archive
 TOKEN = "fd_analyst_" + "SYNTHETIC_ONLY_NO_REAL_KEY_123456789"
 DEVICE = "11111111-2222-4333-8444-555555555555"
 DIARY = "22222222-2222-4333-8444-555555555555"
+# Kotlin NutritionRepository.fingerprint, including an emoji (two UTF-16 code units).
+MEAL = {"id": 41, "athleteId": 2, "epochDay": 20000, "timestamp": 1728000248123, "name": "Чай 🍵",
+        "calories": 0, "proteinG": 0, "fatG": 0.0, "carbsG": 0, "mealType": "SNACK", "servingG": None,
+        "needsEstimate": 1, "photoPath": "meal_photos/abc.jpg", "audioPath": "meal_audio/def.wav",
+        "audioDurationMs": 1234}
+FINGERPRINT = "f082571f307d9bdc5c2244288ba8e0e3647f50c3caf170a5c29ba106f46eec75"
+ESTIMATE = {"mealId": 41, "fingerprint": FINGERPRINT, "servingG": 220, "calories": 20,
+            "proteinG": 0, "fatG": 0, "carbsG": 5}
+
+
+def nutrition_diary(*meals):
+    return {"settings": {"diaryId": DIARY}, "tables": {
+        "athletes": [{"id": 2, "isArchived": 0}], "meals": list(meals)}}
 
 
 def daily_plan(key="daily-queue-20261210"):
@@ -267,6 +280,106 @@ class ClientTests(unittest.TestCase):
                          {"id": selected["id"], "plan": json.loads(selected["body"])["plan"]})
         self.assertEqual(client.queue_status(http, DEVICE, DIARY, 5), {"id": None, "plan": None})
         self.assertEqual(len(opener.requests), 4)
+
+    def test_pending_nutrition_local_no_vault_and_jvm_hash(self):
+        path = self.root / "diary.json"
+        other = {**MEAL, "id": 42, "athleteId": 1}
+        calculated = {**MEAL, "id": 43, "needsEstimate": 0}
+        path.write_text(json.dumps(nutrition_diary(other, MEAL, calculated)), encoding="utf-8")
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            result = client.main(["pending-nutrition", "--diary-file", str(path), "--athlete-id", "2"],
+                                 vault=self.vault, opener=FakeOpener(lambda _: self.fail("Unexpected network access")))
+        self.assertEqual(result, 0)
+        self.assertEqual(self.vault.reads, [])
+        self.assertEqual(json.loads(stdout.getvalue()), {"diaryId": DIARY, "athleteId": 2, "items": [
+            {"mealId": 41, "fingerprint": FINGERPRINT, "servingG": None, "epochDay": 20000}]})
+        fractional = {**MEAL, "servingG": 123.5, "caloriesPer100": 0.00001, "proteinPer100": 0.001,
+                      "fatPer100": 8.125, "carbsPer100": 0.25}
+        self.assertEqual(client.meal_fingerprint(fractional),
+                         "07e14c32d18ea2fc75915f5ba14b3b8e157248170fae545ad60719877d549d0c")
+        self.assertNotEqual(client.meal_fingerprint({**MEAL, "audioDurationMs": 1235}), FINGERPRINT)
+
+    def test_pending_nutrition_filters_only_valid_deliveries_for_unchanged_meals(self):
+        second = {**MEAL, "id": 42, "name": "Кофе", "servingG": 100}
+        updated = {**ESTIMATE, "mealId": 42, "fingerprint": client.meal_fingerprint(second), "servingG": 100}
+        args = argparse.Namespace(device=DEVICE, athlete_id=2, diary_file=self.root / "diary.json")
+        args.diary_file.write_text(json.dumps(nutrition_diary(MEAL, second)), encoding="utf-8")
+        def report(*items, diary=DIARY, athlete=2):
+            body = {"format": client.NUTRITION_FORMAT, "diaryId": diary, "athleteId": athlete, "items": items}
+            return {"id": str(uuid.uuid4()), "deviceId": DEVICE, "status": "ready", "body": json.dumps(body),
+                    "sourceSnapshotSha256": "b" * 64, "isStale": True}
+        first = [report(updated, diary=DEVICE), report(updated, athlete=3), {**report(updated), "deviceId": DIARY},
+                 {**report(updated), "status": "pending"}, {**report(updated), "sourceSnapshotSha256": "broken"},
+                 report({**updated, "fingerprint": "d" * 64}), report({**updated, "servingG": 120}),
+                 report(updated, updated), report(updated, {"bad": True}), {**report(updated), "body": "Обычный отчёт"}]
+        start = f"{client.DEFAULT_URL}/reports?deviceId={DEVICE}&limit=10"
+        cursor = first[-1]["id"]
+        def handle(request):
+            self.assertEqual(request.get_method(), "GET")
+            if request.full_url == start:
+                page = {"reports": first, "nextCursor": cursor}
+            else:
+                self.assertEqual(request.full_url, start + "&before=" + cursor)
+                page = {"reports": [report(ESTIMATE, {**updated, "fingerprint": "a" * 64})], "nextCursor": None}
+            return Response(json.dumps(page).encode(), request.full_url)
+        opener = FakeOpener(handle)
+        result = client.pending_nutrition(args, client.HttpClient(client.DEFAULT_URL, TOKEN, opener))
+        self.assertEqual([r["mealId"] for r in result["items"]], [42])
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_publish_nutrition_pins_diary_and_posts_portion_totals_with_idempotent_id(self):
+        second = {**MEAL, "id": 42, "servingG": 210}
+        without_grams = {**ESTIMATE, "mealId": 42, "fingerprint": client.meal_fingerprint(second)}
+        del without_grams["servingG"]
+        payload = {"diaryId": DIARY, "athleteId": 2, "items": [ESTIMATE, without_grams]}
+        args = argparse.Namespace(device=DEVICE, athlete_id=2, estimates_file=self.root / "estimates.json",
+                                  snapshot_sha="a" * 64, id=str(uuid.uuid4()), title="КБЖУ за день")
+        args.estimates_file.write_text(json.dumps(payload), encoding="utf-8")
+        def handle(request):
+            if request.get_method() == "GET":
+                self.assertEqual(request.full_url, f"{client.DEFAULT_URL}/devices/{DEVICE}/snapshot/diary?sha256={args.snapshot_sha}")
+                return Response(json.dumps(nutrition_diary(MEAL, second)).encode(), request.full_url)
+            self.assertEqual(request.full_url, f"{client.DEFAULT_URL}/devices/{DEVICE}/reports")
+            self.assertEqual(request.get_header("Idempotency-key"), args.id)
+            sent = json.loads(request.data)
+            self.assertEqual(sent["sourceSnapshotSha256"], args.snapshot_sha)
+            self.assertEqual(sent["title"], args.title)
+            self.assertEqual(json.loads(sent["body"]), {"format": "fitdiary-nutrition-delivery/1", **payload})
+            return Response(json.dumps({**sent, "deviceId": DEVICE}).encode(), request.full_url)
+        opener = FakeOpener(handle)
+        http = client.HttpClient(client.DEFAULT_URL, TOKEN, opener)
+        first = client.publish_nutrition(http, args)
+        self.assertTrue(first["published"])
+        self.assertEqual(first, client.publish_nutrition(http, args))
+        self.assertEqual(opener.requests[1].data, opener.requests[3].data)
+
+    def test_publish_nutrition_rejects_invalid_payloads_and_changed_sources_before_post(self):
+        args = argparse.Namespace(device=DEVICE, athlete_id=2, estimates_file=self.root / "estimates.json",
+                                  snapshot_sha="d" * 64, id=str(uuid.uuid4()), title="Расчёт")
+        valid = {"diaryId": DIARY, "athleteId": 2, "items": [ESTIMATE]}
+        def reject(payload, diary):
+            args.estimates_file.write_text(json.dumps(payload), encoding="utf-8")
+            def handle(request):
+                self.assertEqual(request.get_method(), "GET")
+                return Response(json.dumps(diary).encode(), request.full_url)
+            with self.assertRaises(client.ClientError):
+                client.publish_nutrition(client.HttpClient(client.DEFAULT_URL, TOKEN, FakeOpener(handle)), args)
+        diary = nutrition_diary(MEAL)
+        for changes in ({"athleteId": 1}, {"diaryId": DEVICE}, {"items": []}, {"items": [ESTIMATE] * 2},
+                        {"items": [ESTIMATE] * 101}, {"items": [{k: v for k, v in ESTIMATE.items() if k != "servingG"}]}):
+            reject({**valid, **changes}, diary)
+        for changes in ({"mealId": True}, {"fingerprint": "b" * 64}, {"proteinG": float("nan")}, {"fatG": False},
+                        {"carbsG": 221}, {"servingG": 0}, {"servingG": None}, {"calories": 1.5}, {"calories": 2201},
+                        {"servingG": 100001}, {"calories": -1}, {"name": "extra"}, {"proteinG": float("inf")}):
+            reject({**valid, "items": [{**ESTIMATE, **changes}]}, diary)
+        for changes in ({"athleteId": 1}, {"needsEstimate": 0}, {"photoPath": None}, {"name": "edited"}):
+            reject(valid, nutrition_diary({**MEAL, **changes}))
+        weighed = {**MEAL, "servingG": 150}
+        reject({**valid, "items": [{**ESTIMATE, "fingerprint": client.meal_fingerprint(weighed)}]}, nutrition_diary(weighed))
+        reject(valid, nutrition_diary())
+        diary["tables"]["athletes"][0]["isArchived"] = 1
+        reject(valid, diary)
 
     def test_daily_publish_rejects_invalid_revision_ids_and_rows_before_any_request(self):
         valid = daily_plan()

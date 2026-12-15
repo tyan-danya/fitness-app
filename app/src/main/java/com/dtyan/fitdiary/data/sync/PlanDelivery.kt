@@ -35,6 +35,8 @@ data class CachedPlanReports(
     val reports: List<JsonObject> = emptyList(),
     val truncated: Boolean = false,
     val dailyPriority: Boolean = false,
+    // Cursors written by 1.19 and earlier skipped nutrition reports. Replay history once on upgrade.
+    val nutritionRead: Boolean = false,
 )
 data class FetchedReports(val latest: JsonObject, val plans: CachedPlanReports)
 
@@ -46,11 +48,12 @@ object ReportHistory {
     private data class Revision(val key: String, val reportId: String)
 
     suspend fun fetch(deviceId: String, previous: CachedPlanReports,
+                      onNutrition: suspend (JsonObject) -> Unit = {},
                       get: suspend (String) -> JsonObject): FetchedReports {
         require(UUID.fromString(deviceId).toString() == deviceId)
         var cursor: String? = null
         val cursors = mutableSetOf<String>()
-        val cutoff = previous.headId.takeUnless { previous.truncated && !previous.dailyPriority }
+        val cutoff = previous.headId.takeUnless { !previous.nutritionRead || previous.truncated && !previous.dailyPriority }
         val found = mutableListOf<CachedRow>()
         val seen = mutableSetOf<String>()
         val newest = mutableMapOf<Pair<String, Long>, Revision>()
@@ -92,10 +95,14 @@ object ReportHistory {
                     val row = value.jsonObject
                     val id = row["id"]?.jsonPrimitive?.contentOrNull
                     if (id != null && id == cutoff) reachedPrevious = true
-                    if (!reachedPrevious && id != null &&
-                        row["deviceId"]?.jsonPrimitive?.contentOrNull == deviceId &&
-                        PlanDelivery.isDelivery(row["body"]?.jsonPrimitive?.contentOrNull.orEmpty())) {
-                        retain(id, row)
+                    if (!reachedPrevious && id != null && row["deviceId"]?.jsonPrimitive?.contentOrNull == deviceId) {
+                        val body = row["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        when {
+                            // Apply newest first, before advancing the cursor. If the next page fails,
+                            // replay is safe because only identical, still-pending meals can be updated.
+                            NutritionDelivery.isDelivery(body) -> onNutrition(row)
+                            PlanDelivery.isDelivery(body) -> retain(id, row)
+                        }
                     }
                 }
                 val next = page["nextCursor"]?.jsonPrimitive?.contentOrNull
@@ -107,6 +114,6 @@ object ReportHistory {
         }
         previous.reports.forEach { row -> row["id"]?.jsonPrimitive?.contentOrNull?.let { retain(it, row) } }
         return FetchedReports(requireNotNull(latest), CachedPlanReports(head ?: previous.headId,
-            found.map { it.report }, truncated, dailyPriority = true))
+            found.map { it.report }, truncated, dailyPriority = true, nutritionRead = true))
     }
 }
