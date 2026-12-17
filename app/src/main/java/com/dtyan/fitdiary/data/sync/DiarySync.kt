@@ -23,6 +23,7 @@ import com.dtyan.fitdiary.data.repo.TemplateRepository
 import com.dtyan.fitdiary.export.BackupManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -87,6 +88,9 @@ class DiarySync(
         scope.launch {
             database.invalidationTracker.addObserver(observer)
             settings.settings.drop(1).collect { scheduleSoon() }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            settings.exerciseRatingsRevision.drop(1).collect { scheduleSoon() }
         }
         scope.launch {
             reportMutex.withLock {

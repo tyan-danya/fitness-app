@@ -78,6 +78,11 @@ class ExerciseLogViewModel(
         .flatMapLatest { owner -> exerciseRepository.observeDislikedIds(owner).map { exerciseId in it } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val rating: StateFlow<Int?> = owner
+        .flatMapLatest { athleteId -> exerciseRepository.observeRatings(athleteId).map { it[exerciseId] } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     init {
         viewModelScope.launch {
             try {
@@ -167,6 +172,15 @@ class ExerciseLogViewModel(
         exerciseRepository.updatePhoto(exercise, path)
         _uiState.update { it.copy(photoPath = path) }
         onSaved()
+    }
+    fun setRating(rating: Int?) {
+        viewModelScope.launch {
+            try {
+                val athleteId = requireNotNull(workoutRepository.getWorkoutOnce(workoutId)?.athleteId)
+                exerciseRepository.setRating(exerciseId, rating, athleteId)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { _uiState.update { it.copy(error = "Не удалось сохранить оценку. Попробуйте ещё раз.") } }
+        }
     }
     fun toggleFavorite() {
         val next = !favorite.value

@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +90,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
 import com.dtyan.fitdiary.ui.common.FitButtonRow
 import com.dtyan.fitdiary.data.db.Meal
+import com.dtyan.fitdiary.data.repo.DailyStrengthDelivery
 import com.dtyan.fitdiary.domain.MealType
 import com.dtyan.fitdiary.ui.common.DaySwitcher
 import com.dtyan.fitdiary.ui.common.FitButton
@@ -108,7 +110,11 @@ import com.dtyan.fitdiary.ui.common.pressScale
 import com.dtyan.fitdiary.ui.common.rememberPhotoPicker
 import com.dtyan.fitdiary.ui.theme.fitAccents
 import com.dtyan.fitdiary.ui.sync.DiarySyncDialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -158,7 +164,17 @@ fun NutritionScreen(
     val busy by vm.busy.collectAsStateWithLifecycle()
     val importPreview by vm.importPreview.collectAsStateWithLifecycle()
 
-    var goalsDialogOpen by rememberSaveable { mutableStateOf(false) }
+    val owner = container.profiles.activeId.collectAsStateWithLifecycle().value
+    val diaryId = container.settings.diaryId
+    val planGoals by key(diaryId, owner) {
+        remember(container, owner) {
+            container.planBundles.observePlans(owner).map { plans ->
+                DailyStrengthDelivery.latest(plans)?.overview?.let { PlanNutritionGoals.fromOverview(it) }
+            }.distinctUntilChanged().flowOn(Dispatchers.IO)
+        }.collectAsStateWithLifecycle(null)
+    }
+    val recommendation = planGoals?.takeUnless { it.matches(settings) }
+    var goalsDialogOpen by rememberSaveable(diaryId, owner) { mutableStateOf(false) }
     var statsOpen by rememberSaveable { mutableStateOf(false) }
     var aiDialogOpen by rememberSaveable { mutableStateOf(false) }
     var syncDialogOpen by rememberSaveable { mutableStateOf(false) }
@@ -295,6 +311,7 @@ fun NutritionScreen(
             MealList(
                 meals = meals.filter { it.epochDay == selectedDay.toEpochDay() },
                 settings = settings,
+                showPlanGoals = selectedDay == today && recommendation != null,
                 onGoals = { goalsDialogOpen = true },
                 onStats = { statsOpen = true },
                 onOpenSync = { syncDialogOpen = true },
@@ -339,12 +356,13 @@ fun NutritionScreen(
         NutritionStatsDialog(selectedDay, history) { statsOpen = false }
     }
 
-    if (goalsDialogOpen) {
+    if (goalsDialogOpen) key(diaryId, owner) {
         GoalsDialog(
             current = settings,
+            recommendation = recommendation,
             onDismiss = { goalsDialogOpen = false },
             onSave = { calories, protein, fat, carbs ->
-                vm.updateGoals(calories, protein, fat, carbs)
+                vm.updateGoals(calories, protein, fat, carbs, owner, diaryId)
                 goalsDialogOpen = false
             },
         )
@@ -413,6 +431,7 @@ fun NutritionScreen(
 private fun MealList(
     meals: List<Meal>,
     settings: SettingsStore.Settings,
+    showPlanGoals: Boolean,
     onGoals: () -> Unit,
     onStats: () -> Unit,
     onOpenSync: () -> Unit,
@@ -527,7 +546,7 @@ private fun MealList(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "summary") {
-                DaySummaryCard(meals, settings, onGoals, onStats)
+                DaySummaryCard(meals, settings, showPlanGoals, onGoals, onStats)
             }
             item(key = "capture") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -672,6 +691,7 @@ private fun EmptySectionHint(
 private fun DaySummaryCard(
     meals: List<Meal>,
     settings: SettingsStore.Settings,
+    showPlanGoals: Boolean,
     onGoals: () -> Unit,
     onStats: () -> Unit,
 ) {
@@ -707,6 +727,9 @@ private fun DaySummaryCard(
             meals.isEmpty() -> "Пока нет записей"
             else -> "Учтены все записи. КБЖУ из разбора приблизительны."
         }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (showPlanGoals) {
+            TextButton(onClick = onGoals) { Text("Сравнить цели с планом") }
+        }
     }
 }
 

@@ -89,12 +89,14 @@ import com.dtyan.fitdiary.data.db.WorkoutSet
 import com.dtyan.fitdiary.data.db.Workout
 import com.dtyan.fitdiary.domain.ExerciseGuides
 import com.dtyan.fitdiary.domain.WeightSteps
+import com.dtyan.fitdiary.domain.prescribedLoad
 import com.dtyan.fitdiary.ui.common.ConfettiBurst
 import com.dtyan.fitdiary.ui.common.DetailTopBar
 import com.dtyan.fitdiary.ui.common.DislikeToggle
 import com.dtyan.fitdiary.ui.common.DislikedPill
 import com.dtyan.fitdiary.ui.common.EmptyState
 import com.dtyan.fitdiary.ui.common.ExerciseGuideButton
+import com.dtyan.fitdiary.ui.common.ExerciseRatingButton
 import com.dtyan.fitdiary.ui.common.ExerciseVisualOverview
 import com.dtyan.fitdiary.ui.common.FavoriteToggle
 import com.dtyan.fitdiary.ui.common.FitButton
@@ -227,10 +229,12 @@ private fun AthleteExerciseLogScreen(
     val plan by vm.plan.collectAsStateWithLifecycle()
     val favorite by vm.favorite.collectAsStateWithLifecycle()
     val disliked by vm.disliked.collectAsStateWithLifecycle()
+    val rating by vm.rating.collectAsStateWithLifecycle()
     var offerReplace by rememberSaveable(workoutId) { mutableStateOf(false) }
     val unavailable by remember(athleteId, container) { container.settings.observeUnavailableEquipmentExercises(athleteId) }
         .collectAsStateWithLifecycle(initialValue = container.settings.unavailableEquipmentExercises(athleteId))
     val plannedExercise = plan.firstOrNull { it.exercise.id == exerciseId }
+    val targetLoad = plannedExercise?.note.prescribedLoad()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -313,6 +317,9 @@ private fun AthleteExerciseLogScreen(
                 item(key = "photo") {
                     ExerciseHeaderBlock(
                         exerciseName = ui.exerciseName,
+                        athleteName = athleteName,
+                        rating = rating,
+                        onRating = vm::setRating,
                         photoPath = ui.photoPath,
                         equipment = ui.equipment,
                         recordWeightKg = ui.recordWeightKg,
@@ -331,7 +338,7 @@ private fun AthleteExerciseLogScreen(
                         val colors = sectionColors()
                         FitCard(color = colors.container, contentColor = colors.onContainer, spacing = 4.dp) {
                             Text("План: упражнение ${plan.indexOf(planned) + 1} из ${plan.size}", style = MaterialTheme.typography.titleSmall)
-                            planTarget(planned.targetSets, planned.targetReps)?.let {
+                            if (targetLoad == null) planTarget(planned.targetSets, planned.targetReps)?.let {
                                 Text(it, style = MaterialTheme.typography.bodyLarge)
                             }
                             planned.note?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
@@ -363,6 +370,7 @@ private fun AthleteExerciseLogScreen(
 
                 item(key = "input") {
                     SetInputCard(
+                        targetLoad = targetLoad,
                         weightText = weightText,
                         repsText = repsText,
                         onWeightChange = vm::onWeightTextChange,
@@ -498,6 +506,9 @@ private fun AthleteExerciseLogScreen(
 @Composable
 private fun ExerciseHeaderBlock(
     exerciseName: String,
+    athleteName: String,
+    rating: Int?,
+    onRating: (Int?) -> Unit,
     photoPath: String?,
     equipment: String,
     recordWeightKg: Double?,
@@ -511,6 +522,9 @@ private fun ExerciseHeaderBlock(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         ExerciseVisualOverview(guide, exerciseName, photoPath, onOpenPhoto)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (exerciseName.isNotBlank()) {
+                ExerciseRatingButton(exerciseName, athleteName, rating, onRating, Modifier.align(Alignment.CenterVertically))
+            }
             recordWeightKg?.let {
                 StatusPill("Рекорд: ${Format.weight(it)} кг", icon = Icons.Rounded.EmojiEvents,
                     container = fitAccents.gold.copy(alpha = 0.16f), contentColor = MaterialTheme.colorScheme.onSurface)
@@ -538,6 +552,7 @@ private fun ExerciseHeaderBlock(
 
 @Composable
 private fun SetInputCard(
+    targetLoad: String?,
     weightText: String,
     repsText: String,
     onWeightChange: (String) -> Unit,
@@ -566,6 +581,9 @@ private fun SetInputCard(
     val repsFocus = remember { FocusRequester() }
     FitCard(spacing = 12.dp) {
         Text("Подход для: $athleteName", style = MaterialTheme.typography.titleMedium)
+        if (targetLoad != null) {
+            Text(targetLoad, style = MaterialTheme.typography.titleSmall, color = sectionColors().accent)
+        }
         BoxWithConstraints {
             val weightField: @Composable (Modifier) -> Unit = { modifier ->
                 StepperColumn("Вес, кг", weightText, onWeightChange, KeyboardType.Decimal,

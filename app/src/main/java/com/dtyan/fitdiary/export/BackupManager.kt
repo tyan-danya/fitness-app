@@ -157,11 +157,15 @@ class BackupManager(
                 })
             }
         }
+        fun idsOf(table: String) = tables.getValue(table).jsonArray.mapTo(mutableSetOf()) {
+            it.jsonObject.getValue("id").jsonPrimitive.long
+        }
+        val safeSettings = settings.exportSafeSettings(idsOf("athletes"), idsOf("exercises"))
         buildJsonObject {
             put("format", FORMAT)
             put("schemaVersion", sql.version)
             put("createdAt", System.currentTimeMillis())
-            put("settings", json.parseToJsonElement(settings.exportSafeSettings()))
+            put("settings", json.parseToJsonElement(safeSettings))
             put("tables", tables)
         }
     }
@@ -351,7 +355,6 @@ class BackupManager(
         require(document["format"]?.jsonPrimitive?.content == FORMAT) { "Неизвестный формат резервной копии" }
         val sql = database.openHelper.writableDatabase
         require(document["schemaVersion"]?.jsonPrimitive?.intOrNull == sql.version) { "Версия копии не поддерживается; обновите приложение" }
-        settings.validateSafeSettings(document["settings"]?.toString() ?: error("Отсутствуют настройки"))
         val tables = document["tables"] as? JsonObject ?: error("Отсутствует дневник")
         require(tables.keys == TABLES.toSet()) { "Неполный набор таблиц" }
         require((tables["activity_timers"] as? JsonArray)?.isEmpty() == true) {
@@ -438,6 +441,8 @@ class BackupManager(
             it.jsonObject["id"]!!.jsonPrimitive.long == 1L && it.jsonObject["isArchived"]!!.jsonPrimitive.int == 0
         }) { "Основной профиль отсутствует или скрыт" }
         val profiles = ids.getValue("athletes")
+        settings.validateSafeSettings(document["settings"]?.toString() ?: error("Отсутствуют настройки"),
+            profiles, ids.getValue("exercises"))
         for (table in listOf("workouts", "meals", "weight_entries", "body_measurements", "workout_templates", "activity_definitions", "activity_plans", FAVORITES, DISLIKES)) {
             tables[table]!!.jsonArray.forEach { require(it.jsonObject["athleteId"]!!.jsonPrimitive.long in profiles) { "Запись без профиля" } }
         }

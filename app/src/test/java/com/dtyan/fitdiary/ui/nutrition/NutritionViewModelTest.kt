@@ -609,6 +609,14 @@ class NutritionViewModelTest {
 
     // ---------- Цели КБЖУ ----------
 
+    @Test fun staleGoalsDialogCannotChangeAnotherAthleteOrDiary() = runTest {
+        val original = settingsStore.settings.value
+        vm.updateGoals(2355, 175, 75, 245, athleteId = 2L, diaryId = settingsStore.diaryId)
+        assertThat(settingsStore.settings.value).isEqualTo(original)
+        vm.updateGoals(2355, 175, 75, 245, athleteId = 1L, diaryId = "previous-diary")
+        assertThat(settingsStore.settings.value).isEqualTo(original)
+    }
+
     @Test
     fun updateGoals_updatesStateAndPersists() = runTest {
         vm.updateGoals(calorieGoal = 2500, proteinGoalG = 180, fatGoalG = 80, carbGoalG = 300)

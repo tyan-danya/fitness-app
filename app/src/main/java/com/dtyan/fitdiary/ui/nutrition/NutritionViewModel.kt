@@ -802,7 +802,11 @@ class NutritionViewModel(
 
     // --- Цели КБЖУ ---
 
-    fun updateGoals(calorieGoal: Int, proteinGoalG: Int, fatGoalG: Int, carbGoalG: Int) {
+    fun updateGoals(
+        calorieGoal: Int, proteinGoalG: Int, fatGoalG: Int, carbGoalG: Int,
+        athleteId: Long = repo.currentAthleteId, diaryId: String = settingsStore.diaryId,
+    ) {
+        if (athleteId != repo.currentAthleteId || diaryId != settingsStore.diaryId) return
         settingsStore.update {
             it.copy(
                 calorieGoal = calorieGoal,

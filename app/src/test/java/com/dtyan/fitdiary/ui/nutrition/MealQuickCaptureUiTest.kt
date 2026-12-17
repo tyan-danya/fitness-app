@@ -19,12 +19,19 @@ import androidx.test.core.app.ApplicationProvider
 import com.dtyan.fitdiary.AppContainer
 import com.dtyan.fitdiary.FitDiaryApp
 import com.dtyan.fitdiary.domain.MealType
+import com.dtyan.fitdiary.export.PlanBundleExchange
+import com.dtyan.fitdiary.export.examplePlan
 import com.dtyan.fitdiary.ui.common.Format
 import com.dtyan.fitdiary.ui.theme.FitDiaryTheme
 import com.google.common.truth.Truth.assertThat
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -138,6 +145,38 @@ class MealQuickCaptureUiTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Каша"))
         compose.onNodeWithText("Б 10,5 · Ж 12 · У 45 г").assertExists()
         compose.onNodeWithText("Ждёт расчёта").assertDoesNotExist()
+    }
+
+    @Test fun dailyGoalsRequireExplicitFillAndSave() {
+        container.settings.update { it.copy(calorieGoal = 2400, proteinGoalG = 150, fatGoalG = 80, carbGoalG = 270) }
+        val original = container.settings.settings.value
+        compose.setContent { FitDiaryTheme { NutritionScreen() } }
+        waitFor("Цели на день", description = true)
+        val plan = examplePlan()
+        val visit = JsonObject(plan.getValue("templates").jsonArray.single().jsonObject +
+            ("name" to JsonPrimitive("45d260fe-58d8-43b2-baa3-3b800ae87c42 | Силовая")))
+        val daily = JsonObject(plan + mapOf(
+            "key" to JsonPrimitive("daily-queue-20261210"), "strengthMode" to JsonPrimitive("sequence"),
+            "activities" to JsonArray(emptyList()), "templates" to JsonArray(listOf(visit)),
+            "overview" to JsonPrimitive("Цели питания на день — 2100 ккал, белки 160 г, жиры 68 г, углеводы 212 г."),
+        ))
+        runBlocking(Dispatchers.IO) { container.planBundles.importPlan(PlanBundleExchange.parse(daily.toString()), 1L) }
+        waitFor("Сравнить цели с планом")
+        compose.onNodeWithText("Сравнить цели с планом").performScrollTo().performClick()
+        compose.onNodeWithText("2400").assertExists()
+        compose.onNodeWithText("Подставить из плана").performClick()
+        listOf("2100", "160", "68", "212").forEach { compose.onNodeWithText(it).assertExists() }
+        compose.onNodeWithText("Отмена").performClick()
+        assertThat(container.settings.settings.value).isEqualTo(original)
+
+        compose.onNodeWithContentDescription("Цели на день").performClick()
+        compose.onNodeWithText("2400").assertExists()
+        compose.onNodeWithText("Подставить из плана").performClick()
+        compose.onNodeWithText("Сохранить").performClick()
+        compose.onNodeWithText("Сравнить цели с планом").assertDoesNotExist()
+        assertThat(container.settings.settingsFor(1L)).isEqualTo(original.copy(
+            calorieGoal = 2100, proteinGoalG = 160, fatGoalG = 68, carbGoalG = 212,
+        ))
     }
 
     @Test fun recordingHasVisibleStop_andTranscriptNeverReplacesTypedDescription() {

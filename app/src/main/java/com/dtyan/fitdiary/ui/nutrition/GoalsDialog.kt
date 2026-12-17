@@ -20,11 +20,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.dtyan.fitdiary.data.SettingsStore
+import com.dtyan.fitdiary.ui.common.Format
 
 /** Диалог настройки дневных целей: калории и БЖУ в граммах, с мини-подсказками под полями. */
 @Composable
-fun GoalsDialog(
+internal fun GoalsDialog(
     current: SettingsStore.Settings,
+    recommendation: PlanNutritionGoals?,
     onDismiss: () -> Unit,
     onSave: (calorieGoal: Int, proteinGoalG: Int, fatGoalG: Int, carbGoalG: Int) -> Unit,
 ) {
@@ -37,7 +39,8 @@ fun GoalsDialog(
     val protein = proteinText.trim().toIntOrNull()
     val fat = fatText.trim().toIntOrNull()
     val carbs = carbsText.trim().toIntOrNull()
-    val allValid = listOf(calories, protein, fat, carbs).all { it != null && it > 0 }
+    val allValid = calories != null && calories in 1..100_000 &&
+        listOf(protein, fat, carbs).all { it != null && it in 1..10_000 }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -47,6 +50,24 @@ fun GoalsDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                recommendation?.let { goals ->
+                    Text("В ежедневном плане", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${Format.kcal(goals.calories)} ккал · Б ${goals.proteinG} г · Ж ${goals.fatG} г · У ${goals.carbsG} г",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    val filled = calories == goals.calories && protein == goals.proteinG &&
+                        fat == goals.fatG && carbs == goals.carbsG
+                    TextButton(
+                        enabled = !filled,
+                        onClick = {
+                            caloriesText = goals.calories.toString()
+                            proteinText = goals.proteinG.toString()
+                            fatText = goals.fatG.toString()
+                            carbsText = goals.carbsG.toString()
+                        },
+                    ) { Text(if (filled) "Цели подставлены" else "Подставить из плана") }
+                }
                 GoalField(caloriesText, { caloriesText = it }, "Цель, ккал", "Сколько энергии планируете в день")
                 GoalField(proteinText, { proteinText = it }, "Белки, г", "Для мышц и восстановления")
                 GoalField(fatText, { fatText = it }, "Жиры, г", "Для гормонов и энергии")

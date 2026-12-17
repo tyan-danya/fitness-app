@@ -49,6 +49,9 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
         const val DEFAULT_AI_BASE_URL = "https://api.openai.com/v1"
         const val DEFAULT_AI_MODEL = "gpt-4o-mini"
         private const val MISSING_EQUIPMENT = "unavailableExercises"
+        private const val EXERCISE_RATINGS = "exerciseRatings"
+        private const val MAX_RATINGS_LENGTH = 100_000
+        private val RATING_PAIR = Regex("([1-9][0-9]{0,18}):([1-5])")
         private const val PUSH_UP_DAILY_GOAL = "pushUpDailyGoal"
         /** Список id через запятую. Только на этом устройстве: в резервную копию не входит. */
         private const val MANUAL_WEIGHT_STEPS = "manualWeightSteps"
@@ -73,6 +76,46 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
     val settings: StateFlow<Settings> = _settings.asStateFlow()
     private val pushUpDailyGoals = MutableStateFlow(readPushUpDailyGoals())
     private val equipmentRevision = MutableStateFlow(0L)
+    private val ratingsRevision = MutableStateFlow(0L)
+    // Фоновая синхронизация отслеживает оценки всех профилей, включая неактивные.
+    internal val exerciseRatingsRevision = ratingsRevision.asStateFlow()
+
+    private fun decodeRatings(encoded: String): Map<Long, Int> = buildMap {
+        require(encoded.length in 1..MAX_RATINGS_LENGTH) { "Некорректный список оценок упражнений" }
+        for (pair in encoded.splitToSequence(',')) {
+            val match = requireNotNull(RATING_PAIR.matchEntire(pair)) { "Некорректная оценка упражнения" }
+            val id = requireNotNull(match.groupValues[1].toLongOrNull()) { "Некорректный номер упражнения" }
+            require(put(id, match.groupValues[2].toInt()) == null) { "Повторная оценка упражнения" }
+        }
+    }
+
+    private fun encodeRatings(ratings: Map<Long, Int>): String =
+        ratings.toSortedMap().entries.joinToString(",") { (id, stars) -> "$id:$stars" }
+            .also { require(it.length <= MAX_RATINGS_LENGTH) { "Слишком много оценок упражнений" } }
+
+    fun exerciseRatings(athleteId: Long): Map<Long, Int> {
+        require(athleteId > 0)
+        return prefs.getString(key(athleteId, EXERCISE_RATINGS), null)?.let(::decodeRatings).orEmpty()
+    }
+
+    fun observeExerciseRatings(athleteId: Long): Flow<Map<Long, Int>> {
+        require(athleteId > 0)
+        return ratingsRevision.map { exerciseRatings(athleteId) }.distinctUntilChanged()
+    }
+
+    @Synchronized
+    fun setExerciseRating(athleteId: Long, exerciseId: Long, rating: Int?) {
+        require(athleteId > 0 && exerciseId > 0)
+        require(rating == null || rating in 1..5) { "Поставьте от 1 до 5 звёзд" }
+        val current = exerciseRatings(athleteId)
+        if (current[exerciseId] == rating) return
+        val next = if (rating == null) current - exerciseId else current + (exerciseId to rating)
+        val editor = prefs.edit()
+        val name = key(athleteId, EXERCISE_RATINGS)
+        if (next.isEmpty()) editor.remove(name) else editor.putString(name, encodeRatings(next))
+        check(editor.commit()) { "Не удалось сохранить оценку упражнения" }
+        ratingsRevision.value++
+    }
 
     fun unavailableEquipmentExercises(athleteId: Long): Set<Long> =
         prefs.getString(key(athleteId, MISSING_EQUIPMENT), null)?.split(',')?.mapNotNull(String::toLongOrNull)?.toSet().orEmpty()
@@ -211,18 +254,25 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
         )
     }
 
-    private val personalKeys = setOf("calorieGoal", "proteinGoalG", "fatGoalG", "carbGoalG",
+    private val legacyKeys = setOf("calorieGoal", "proteinGoalG", "fatGoalG", "carbGoalG",
         "trackedMeasurements", "measurementReminderEnabled", "measurementReminderDays",
-        "measurementReminderHour", "measurementReminderSinceDay", PUSH_UP_DAILY_GOAL, MISSING_EQUIPMENT)
+        "measurementReminderHour", "measurementReminderSinceDay")
+    private val personalKeys = legacyKeys + setOf(PUSH_UP_DAILY_GOAL, MISSING_EQUIPMENT, EXERCISE_RATINGS)
 
-    private fun safeKey(name: String): Boolean = name == "diaryId" ||
-        (name in personalKeys && name != PUSH_UP_DAILY_GOAL && name != MISSING_EQUIPMENT) ||
+    private fun safeKey(name: String): Boolean = name == "diaryId" || name in legacyKeys ||
         (Regex("athlete\\.[1-9][0-9]*\\.[A-Za-z]+").matches(name) &&
             name.substringAfterLast('.') in personalKeys && name.split('.')[1].toLongOrNull() != null)
 
     /** Neither the AI key nor its endpoint travels to another device in a backup. */
-    fun exportSafeSettings(): String = buildJsonObject {
+    fun exportSafeSettings(athleteIds: Set<Long>? = null, exerciseIds: Set<Long>? = null): String = buildJsonObject {
         prefs.all.filterKeys(::safeKey).toSortedMap().forEach { (name, value) ->
+            if (name.endsWith(".$EXERCISE_RATINGS")) {
+                val owner = name.split('.')[1].toLong()
+                if (athleteIds != null && owner !in athleteIds) return@forEach
+                val ratings = decodeRatings(value as String).filterKeys { exerciseIds == null || it in exerciseIds }
+                if (ratings.isNotEmpty()) put(name, encodeRatings(ratings))
+                return@forEach
+            }
             when (value) {
                 is String -> put(name, value)
                 is Boolean -> put(name, value)
@@ -231,9 +281,11 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
         }
     }.toString()
 
-    fun validateSafeSettings(json: String) { parseSafeSettings(json) }
+    fun validateSafeSettings(json: String, athleteIds: Set<Long>? = null, exerciseIds: Set<Long>? = null) {
+        parseSafeSettings(json, athleteIds, exerciseIds)
+    }
 
-    private fun parseSafeSettings(json: String): JsonObject {
+    private fun parseSafeSettings(json: String, athleteIds: Set<Long>? = null, exerciseIds: Set<Long>? = null): JsonObject {
         require(json.length <= 1_000_000) { "Слишком большой файл настроек" }
         val data = Json.parseToJsonElement(json) as? JsonObject ?: error("Неверный формат настроек")
         require(data.size <= 10_000) { "Слишком много настроек" }
@@ -246,6 +298,12 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
             val field = name.substringAfterLast('.')
             when (field) {
                 "diaryId" -> Unit
+                EXERCISE_RATINGS -> {
+                    require(value.isString) { "Некорректный список оценок упражнений" }
+                    val ratings = decodeRatings(value.content)
+                    require(athleteIds == null || name.split('.')[1].toLong() in athleteIds) { "Оценка без профиля" }
+                    require(exerciseIds == null || exerciseIds.containsAll(ratings.keys)) { "Оценка без упражнения" }
+                }
                 MISSING_EQUIPMENT -> require(value.isString && value.content.length <= 100_000 &&
                     value.content.split(',').all { (it.toLongOrNull() ?: 0L) > 0 }) { "Некорректный список тренажёров" }
                 "trackedMeasurements" -> require(value.isString && value.content.length <= 1000 && MeasurementType.parseSet(value.content).isNotEmpty())
@@ -268,6 +326,7 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
     }
 
     /** Validate before writing; synchronous commit allows the restore coordinator to roll back. */
+    @Synchronized
     fun restoreSafeSettings(json: String) {
         val data = parseSafeSettings(json)
         val edit = prefs.edit()
@@ -282,6 +341,7 @@ class SettingsStore(context: Context, private val activeAthleteId: StateFlow<Lon
             }
         }
         check(edit.commit()) { "Не удалось восстановить настройки" }
+        ratingsRevision.value++
         publishSettings()
     }
 }

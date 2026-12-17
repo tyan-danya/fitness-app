@@ -161,6 +161,53 @@ class ExerciseRepositoryTest {
         ).use { if (it.moveToFirst()) it.getLong(0) else null }
 
     @Test
+    fun starsOverrideOldMarksUntilClearedAndManualTogglesReplaceStars() = runTest {
+        addProfiles()
+        val active = MutableStateFlow(1L)
+        val settings = SettingsStore(ApplicationProvider.getApplicationContext(), active)
+        val exercises = ExerciseRepository(db.exerciseDao(), db.workoutSetDao(), active, settings, db.athleteDao())
+        val id = exercises.addCustom("Тяга", "Спина")
+        val ratings = exercises.observeRatings()
+        exercises.setFavorite(id, true)
+        val addedAt = favoriteCreatedAt(1, id)
+        active.value = 2
+        exercises.setRating(id, 5)
+        exercises.setRating(id, 1, 1)
+        assertThat(ratings.first()).containsExactly(id, 1)
+        assertThat(exercises.observeFavoriteIds(1).first()).isEmpty()
+        assertThat(exercises.observeDislikedIds(1).first()).containsExactly(id)
+        assertThat(exercises.observeFavoriteIds().first()).containsExactly(id)
+        assertThat(exercises.observeDislikedIds().first()).isEmpty()
+
+        for (stars in 2..4) {
+            exercises.setRating(id, stars, 1)
+            assertThat(exercises.observeFavoriteIds(1).first()).isEmpty()
+            assertThat(exercises.observeDislikedIds(1).first()).isEmpty()
+        }
+        exercises.setRating(id, null, 1)
+        assertThat(exercises.observeFavoriteIds(1).first()).containsExactly(id)
+        assertThat(favoriteCreatedAt(1, id)).isEqualTo(addedAt)
+
+        exercises.setRating(id, 1, 1)
+        exercises.setDisliked(id, false, 1)
+        assertThat(ratings.first()).isEmpty()
+        assertThat(exercises.observeFavoriteIds(1).first()).isEmpty()
+        assertThat(exercises.observeDislikedIds(1).first()).isEmpty()
+        exercises.setFavorite(id, true) // 5 звёзд уже в избранном
+        assertThat(exercises.observeRatings().first()).containsExactly(id, 5)
+        exercises.setDisliked(id, true)
+        assertThat(exercises.observeRatings().first()).isEmpty()
+        assertThat(exercises.observeFavoriteIds().first()).isEmpty()
+        assertThat(exercises.observeDislikedIds().first()).containsExactly(id)
+        exercises.setRating(id, 5)
+        exercises.setFavorite(id, false)
+        assertThat(exercises.observeRatings().first()).isEmpty()
+        assertThat(exercises.observeDislikedIds().first()).isEmpty()
+        assertThat(runCatching { exercises.setRating(id, 5, 99) }.isFailure).isTrue()
+        assertThat(runCatching { exercises.setRating(999, 5) }.isFailure).isTrue()
+    }
+
+    @Test
     fun favorites_arePerProfile_whileCatalogIsShared() = runTest {
         addProfiles()
         val e1 = repo.addCustom("Жим лёжа", "Грудь")

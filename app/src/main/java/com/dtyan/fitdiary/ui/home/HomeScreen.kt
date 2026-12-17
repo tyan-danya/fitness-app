@@ -1,5 +1,6 @@
 package com.dtyan.fitdiary.ui.home
 
+import com.dtyan.fitdiary.domain.prescribedLoad
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -130,8 +131,10 @@ fun HomeScreen(
                     return@item
                 }
                 val visit = upcoming?.firstOrNull()
-                val next = if (current == null) visit?.items?.firstOrNull()?.exercise
-                    else activePlan.firstOrNull { it.completedAt == null && it.skippedAt == null }?.exercise
+                val upcomingItem = visit?.items?.firstOrNull()
+                val activeItem = activePlan.firstOrNull { it.completedAt == null && it.skippedAt == null }
+                val next = if (current == null) upcomingItem?.exercise else activeItem?.exercise
+                val load = (if (current == null) upcomingItem?.note else activeItem?.note).prescribedLoad()
                 val title = when {
                     current?.kind == WorkoutKind.MORNING -> "Утреннее занятие"
                     current != null -> if (visit != null && RollingWorkoutRepository.isQueued(current)) DailyStrengthDelivery.displayTitle(visit.title) else "Тренировка идёт"
@@ -139,7 +142,7 @@ fun HomeScreen(
                     else -> "Силовая тренировка"
                 }
                 val detail = when {
-                    next != null -> "Следующее упражнение · ${next.name}"
+                    next != null -> listOfNotNull("Следующее упражнение · ${next.name}", load).joinToString("\n")
                     current != null -> if (activePlan.isEmpty()) null else "Все упражнения пройдены"
                     upcoming == null -> "Загружаем упражнения…"
                     else -> NO_EXERCISES

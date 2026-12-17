@@ -216,6 +216,8 @@ class BackupManagerTest {
 
     @Test fun roundTripRestoresAllProfilesActiveWorkoutPlanMeasurementsPhotosAndSafeSettings() = runTest {
         seed()
+        settings.setExerciseRating(1, 1, 5)
+        settings.setExerciseRating(2, 1, 1)
         settings.setPushUpDailyGoal(45, 1)
         settings.setPushUpDailyGoal(85, 2)
         manager.writeArchive(archive)
@@ -223,6 +225,8 @@ class BackupManagerTest {
         assertThat(contents.getValue("diary.json").toString(Charsets.UTF_8)).doesNotContain("source-test-key")
         assertThat(contents.getValue("diary.json").toString(Charsets.UTF_8)).doesNotContain("aiBaseUrl")
         settings.update { it.copy(calorieGoal = 1800, aiApiKey = "destination-test-key") }
+        settings.setExerciseRating(1, 1, null)
+        settings.setExerciseRating(2, 1, 3)
         settings.setPushUpDailyGoal(null, 1)
         settings.setPushUpDailyGoal(10, 2)
         db.mealDao().update(db.mealDao().getByIds(listOf(1), 2).single().copy(name = "Changed"))
@@ -237,11 +241,34 @@ class BackupManagerTest {
         assertThat(db.weightDao().getAllOnce(2).single().weightKg).isEqualTo(80.0)
         assertThat(settings.settings.value.calorieGoal).isEqualTo(2500)
         assertThat(settings.settings.value.aiApiKey).isEqualTo("destination-test-key")
+        assertThat(settings.exerciseRatings(1)).containsExactly(1L, 5)
+        assertThat(settings.exerciseRatings(2)).containsExactly(1L, 1)
         assertThat(settings.observePushUpDailyGoal(1).first()).isEqualTo(45)
         assertThat(settings.observePushUpDailyGoal(2).first()).isEqualTo(85)
         val restoredPhoto = File(context.filesDir, db.exerciseDao().getById(1)!!.photoPath!!)
         assertThat(restoredPhoto.readBytes()).isEqualTo(photo.readBytes())
         assertThat(manager.hasRecoveryCopy()).isTrue()
+    }
+
+    @Test fun staleRatingsAreExcludedFromSnapshotAndForeignReferencesAreRejectedOnImport() = runTest {
+        seed()
+        settings.setExerciseRating(1, 1, 2)
+        settings.setExerciseRating(1, 999, 3)
+        settings.setExerciseRating(999, 1, 5)
+        val before = settings.exportSafeSettings()
+        manager.writeArchive(archive)
+        val entries = entries(archive)
+        val root = Json.parseToJsonElement(entries.getValue("diary.json").decodeToString()).jsonObject
+        val exported = root.getValue("settings").jsonObject
+        assertThat(exported["athlete.1.exerciseRatings"]).isEqualTo(JsonPrimitive("1:2"))
+        assertThat(exported.keys).doesNotContain("athlete.999.exerciseRatings")
+        for ((owner, value) in listOf(1 to "999:3", 999 to "1:5")) {
+            val invalid = JsonObject(exported + ("athlete.$owner.exerciseRatings" to JsonPrimitive(value)))
+            val manifest = JsonObject(root + ("settings" to invalid)).toString().toByteArray()
+            val archiveBytes = zip(entries + ("diary.json" to manifest))
+            assertThat(runCatching { manager.inspectArchive(ByteArrayInputStream(archiveBytes)) }.isFailure).isTrue()
+        }
+        assertThat(settings.exportSafeSettings()).isEqualTo(before)
     }
 
     @Test fun malformedReferenceAndTraversalAreRejectedBeforeChangingDiary() = runTest {

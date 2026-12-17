@@ -48,6 +48,8 @@ class AppContainer(context: Context) {
         exerciseDao = database.exerciseDao(),
         setDao = database.workoutSetDao(),
         activeAthleteId = profiles.activeId,
+        settings = settings,
+        athleteDao = database.athleteDao(),
     )
     val nutritionRepository = NutritionRepository(mealDao = database.mealDao(), activeAthleteId = profiles.activeId, database = database, mediaStore = mealMediaStore)
     val measurementRepository = MeasurementRepository(dao = database.measurementDao(), activeAthleteId = profiles.activeId)

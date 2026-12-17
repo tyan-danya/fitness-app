@@ -69,6 +69,7 @@ import com.dtyan.fitdiary.ui.common.DislikedPill
 import com.dtyan.fitdiary.ui.common.ExerciseGuideThumb
 import com.dtyan.fitdiary.ui.common.EmptyState
 import com.dtyan.fitdiary.ui.common.ExercisePhotoThumb
+import com.dtyan.fitdiary.ui.common.ExerciseRatingButton
 import com.dtyan.fitdiary.ui.common.FavoriteToggle
 import com.dtyan.fitdiary.ui.common.FitDimens
 import com.dtyan.fitdiary.ui.common.FitFab
@@ -107,13 +108,16 @@ fun ExercisePickerScreen(
     }
 
     val uiState by vm.uiState.collectAsStateWithLifecycle()
-    val favoriteError by vm.error.collectAsStateWithLifecycle()
+    val actionError by vm.error.collectAsStateWithLifecycle()
+    val athletes by container.profiles.profiles.collectAsStateWithLifecycle(emptyList())
+    val athleteName = athletes.firstOrNull { it.id == uiState.ownerId }?.name
     val targets by vm.replaceTargets.collectAsStateWithLifecycle()
     var replacement by remember { mutableStateOf<Exercise?>(null) }
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
     var selectedEquipment by rememberSaveable { mutableStateOf(EQUIPMENT_ALL) }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
+    var oneStar by rememberSaveable { mutableStateOf(false) }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var choosing by remember { mutableStateOf(false) }
     var chooseError by remember { mutableStateOf<String?>(null) }
@@ -138,11 +142,24 @@ fun ExercisePickerScreen(
         }
     }
 
+    @Composable
+    fun CatalogRow(exercise: Exercise, showGroup: Boolean) {
+        ExerciseRow(
+            exercise = exercise, showGroup = showGroup, replacing = replaceExerciseId != null,
+            favorite = exercise.id in uiState.favoriteIds, disliked = exercise.id in uiState.dislikedIds,
+            athleteName = athleteName, rating = uiState.ratings[exercise.id],
+            onRating = { vm.setRating(exercise.id, it) },
+            onToggleFavorite = { vm.toggleFavorite(exercise.id) },
+            onClick = { choose(exercise.id) },
+        )
+    }
+
     // Прокидываем фильтры в VM (в т.ч. после восстановления state).
     LaunchedEffect(selectedEquipment) {
         vm.setEquipment(selectedEquipment.takeUnless { it == EQUIPMENT_ALL })
     }
     LaunchedEffect(onlyFavorites) { vm.setOnlyFavorites(onlyFavorites) }
+    LaunchedEffect(oneStar) { vm.setOneStar(oneStar) }
     LaunchedEffect(query) { vm.setQuery(query) }
 
     Scaffold(
@@ -160,7 +177,7 @@ fun ExercisePickerScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            (chooseError ?: favoriteError)?.let {
+            (chooseError ?: actionError)?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             // Поиск-пилюля.
@@ -189,7 +206,7 @@ fun ExercisePickerScreen(
                 singleLine = true,
             )
 
-            // Фильтры: только избранное, затем вид оборудования.
+            // Фильтры по предпочтениям участника и виду оборудования.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -199,13 +216,20 @@ fun ExercisePickerScreen(
             ) {
                 FilterChip(
                     selected = onlyFavorites,
-                    onClick = { onlyFavorites = !onlyFavorites },
+                    onClick = { oneStar = false; onlyFavorites = !onlyFavorites },
                     label = { Text("Избранное") },
                     leadingIcon = {
                         Icon(if (onlyFavorites) Icons.Rounded.Star else Icons.Rounded.StarBorder, contentDescription = null,
                             tint = fitAccents.gold, modifier = Modifier.size(18.dp))
                     },
                 )
+                if (oneStar || 1 in uiState.ratings.values) {
+                    FilterChip(
+                        selected = oneStar,
+                        onClick = { onlyFavorites = false; oneStar = !oneStar },
+                        label = { Text("1 звезда") },
+                    )
+                }
                 (listOf(EQUIPMENT_ALL) + ExerciseSeed.EQUIPMENT_TYPES).forEach { type ->
                     FilterChip(
                         selected = selectedEquipment == type,
@@ -229,8 +253,7 @@ fun ExercisePickerScreen(
                         )
                     }
                     items(uiState.similar, key = { "similar_${it.id}" }) { exercise ->
-                        ExerciseRow(exercise, showGroup = true, favorite = exercise.id in uiState.favoriteIds,
-                            onToggleFavorite = { vm.toggleFavorite(exercise.id) }, onClick = { choose(exercise.id) }, replacing = true)
+                        CatalogRow(exercise, showGroup = true)
                     }
                 }
                 if (uiState.favorites.isNotEmpty()) {
@@ -243,8 +266,7 @@ fun ExercisePickerScreen(
                         )
                     }
                     items(uiState.favorites, key = { "favorite_${it.id}" }) { exercise ->
-                        ExerciseRow(exercise, showGroup = true, favorite = true, onToggleFavorite = { vm.toggleFavorite(exercise.id) },
-                            onClick = { choose(exercise.id) }, replacing = replaceExerciseId != null)
+                        CatalogRow(exercise, showGroup = true)
                     }
                 }
                 if (uiState.recent.isNotEmpty()) {
@@ -252,8 +274,7 @@ fun ExercisePickerScreen(
                         SectionHeader(icon = Icons.Rounded.History, title = "Недавние", modifier = Modifier.padding(horizontal = 16.dp))
                     }
                     items(uiState.recent, key = { "recent_${it.id}" }) { exercise ->
-                        ExerciseRow(exercise, showGroup = true, favorite = false, onToggleFavorite = { vm.toggleFavorite(exercise.id) },
-                            onClick = { choose(exercise.id) }, replacing = replaceExerciseId != null)
+                        CatalogRow(exercise, showGroup = true)
                     }
                 }
 
@@ -267,20 +288,21 @@ fun ExercisePickerScreen(
                         )
                     }
                     items(exercises, key = { it.id }) { exercise ->
-                        ExerciseRow(exercise, showGroup = false, favorite = exercise.id in uiState.favoriteIds,
-                            onToggleFavorite = { vm.toggleFavorite(exercise.id) }, onClick = { choose(exercise.id) },
-                            disliked = exercise.id in uiState.dislikedIds, replacing = replaceExerciseId != null)
+                        CatalogRow(exercise, showGroup = false)
                     }
                 }
 
-                val filterActive = query.isNotBlank() || selectedEquipment != EQUIPMENT_ALL || onlyFavorites
+                val filterActive = query.isNotBlank() || selectedEquipment != EQUIPMENT_ALL || onlyFavorites || oneStar
                 if (filterActive && uiState.favorites.isEmpty() && uiState.recent.isEmpty() && uiState.groups.isEmpty()) {
                     item(key = "empty") {
                         val noFavorites = onlyFavorites && query.isBlank()
                         EmptyState(
                             title = if (noFavorites) "Избранного пока нет" else "Ничего не найдено",
-                            subtitle = if (noFavorites) "Отмечайте любимые упражнения звёздочкой — они будут сверху"
-                                else "Попробуйте другое название — или создайте своё",
+                            subtitle = when {
+                                oneStar -> "Снимите фильтр «1 звезда», чтобы увидеть остальные упражнения"
+                                noFavorites -> "Отмечайте любимые упражнения звёздочкой — они будут сверху"
+                                else -> "Попробуйте другое название — или создайте своё"
+                            },
                             illustration = { IllustrationSearch() },
                         )
                     }
@@ -338,6 +360,9 @@ private fun ExerciseRow(
     exercise: Exercise,
     showGroup: Boolean,
     favorite: Boolean,
+    athleteName: String?,
+    rating: Int?,
+    onRating: (Int?) -> Unit,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit,
     disliked: Boolean = false,
@@ -359,18 +384,20 @@ private fun ExerciseRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = if (showGroup) "${exercise.muscleGroup} · ${exercise.equipment}" else exercise.equipment,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterVertically),
                 )
                 if (exercise.isCustom) {
                     val colors = sectionColors()
-                    StatusPill("своё", container = colors.container, contentColor = colors.onContainer)
+                    StatusPill("своё", Modifier.align(Alignment.CenterVertically), container = colors.container, contentColor = colors.onContainer)
                 }
+                if (disliked) DislikedPill(Modifier.align(Alignment.CenterVertically))
+                ExerciseRatingButton(exercise.name, athleteName, rating, onRating, Modifier.align(Alignment.CenterVertically))
             }
-            if (disliked) DislikedPill()
         }
         FavoriteToggle(favorite, onToggleFavorite, exercise.name)
     }

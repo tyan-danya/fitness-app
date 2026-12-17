@@ -65,22 +65,26 @@ object RollingStrengthPlan {
         favoriteIds: Set<Long> = emptySet(),
         dislikedIds: Set<Long> = emptySet(),
         usedIds: List<Long> = emptyList(),
+        ratings: Map<Long, Int> = emptyMap(),
     ): RollingVisit? {
         val starter = starterVisits.getOrNull(index) ?: return null
-        val available = availableMovements(catalog, favoriteIds, dislikedIds, usedIds)
+        val available = availableMovements(catalog, favoriteIds, dislikedIds, usedIds, ratings)
         val selected = mutableSetOf<String>()
         val choices = starter.slots.mapNotNull { slot ->
             val candidates = (listOf(slot.key) + alternativeKeys(slot.key)).filter { it in available && it !in selected }
-            val key = candidates.firstOrNull { it == slot.key }
-                ?: candidates.firstOrNull { available.getValue(it).id in favoriteIds }
-                ?: candidates.firstOrNull()
-                ?: return@mapNotNull null
+            // Equal ratings keep the starter intact, then prefer old favorites over other backups.
+            val key = candidates.minWithOrNull(compareBy<String>(
+                { -(ratings[available.getValue(it).id] ?: 3) },
+                { it != slot.key },
+                { available.getValue(it).id !in favoriteIds },
+            )) ?: return@mapNotNull null
             selected += key
             slot to key
         }
         val items = choices.map { (slot, key) ->
             val alternate = (listOf(slot.key) + alternativeKeys(slot.key))
-                .distinct().filter { it !in selected }.mapNotNull(available::get).take(2)
+                .distinct().filter { it !in selected }.mapNotNull(available::get)
+                .sortedByDescending { ratings[it.id] ?: 3 }.take(2)
             val note = buildString {
                 append(when {
                     key == "dip_assisted" -> "Увеличение противовеса облегчает движение."
@@ -106,13 +110,14 @@ object RollingStrengthPlan {
         favoriteIds: Set<Long>,
         dislikedIds: Set<Long>,
         usedIds: List<Long>,
+        ratings: Map<Long, Int> = emptyMap(),
     ): Map<String, Exercise> {
         val history = usedIds.toHashSet()
-        val preferred = compareBy<Exercise>({ it.id !in favoriteIds }, { it.id !in history }, { it.isCustom }, { it.id })
+        val preferred = compareBy<Exercise>({ -(ratings[it.id] ?: 3) }, { it.id !in favoriteIds }, { it.id !in history }, { it.isCustom }, { it.id })
         return catalog.mapNotNull { exercise ->
             ExerciseGuides.movementKey(exercise.name, exercise.equipment)?.let { it to exercise }
         }.groupBy({ it.first }, { it.second }).mapNotNull { (key, copies) ->
-            if (copies.any { it.id in dislikedIds }) return@mapNotNull null
+            if (copies.any { it.id in dislikedIds || ratings[it.id] == 1 }) return@mapNotNull null
             copies.filterNot { it.isArchived }.minWithOrNull(preferred)?.let { key to it }
         }.toMap()
     }

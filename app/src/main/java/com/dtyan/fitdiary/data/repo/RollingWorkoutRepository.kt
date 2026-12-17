@@ -7,6 +7,7 @@ import com.dtyan.fitdiary.data.db.AppDatabase
 import com.dtyan.fitdiary.data.db.Exercise
 import com.dtyan.fitdiary.data.db.Workout
 import com.dtyan.fitdiary.data.db.WorkoutExercise
+import com.dtyan.fitdiary.domain.ExercisePreferences
 import com.dtyan.fitdiary.domain.RollingExercise
 import com.dtyan.fitdiary.domain.RollingStrengthPlan
 import com.dtyan.fitdiary.domain.RollingVisit
@@ -31,12 +32,13 @@ class RollingWorkoutRepository(
             "favorite_exercises", "disliked_exercises", "activity_plans",
         )
         val exclusions = settings?.observeUnavailableEquipmentExercises(athleteId) ?: flowOf(emptySet())
-        return combine(changes, exclusions) { _, unavailable ->
+        val stars = settings?.observeExerciseRatings(athleteId) ?: flowOf(emptyMap())
+        return combine(changes, exclusions, stars) { _, unavailable, ratings ->
             database.withTransaction {
                 val catalog = exercises.getAllOnce()
                 val active = workouts.getActiveOnce(athleteId)
                 val origin = active?.let(::originOf)
-                val pending = pendingVisits(athleteId, catalog, unavailable, origin).map { it.visit }
+                val pending = pendingVisits(athleteId, catalog, unavailable, ratings, origin).map { it.visit }
                 if (active == null || origin == null) {
                     return@withTransaction pending
                 }
@@ -63,7 +65,8 @@ class RollingWorkoutRepository(
             sessions.map { workout ->
                 if (active[workout.athleteId] != null || workout.endedAt != null) return@map workout
                 val excluded = settings?.unavailableEquipmentExercises(workout.athleteId).orEmpty()
-                val entry = pendingVisits(workout.athleteId, catalog, excluded).firstOrNull()
+                val ratings = settings?.exerciseRatings(workout.athleteId).orEmpty()
+                val entry = pendingVisits(workout.athleteId, catalog, excluded, ratings).firstOrNull()
                 val participant = if (ids.size > 1) database.athleteDao().getById(workout.athleteId)?.name else null
                 val prefix = participant?.let { "Участник «$it»: " }.orEmpty()
                 requireNotNull(entry) { "${prefix}Все занятия плана завершены. Ожидаем следующие назначения." }
@@ -83,11 +86,12 @@ class RollingWorkoutRepository(
     }
 
     private suspend fun pendingVisits(
-        athleteId: Long, catalog: List<Exercise>, unavailable: Set<Long>, ongoing: Origin? = null,
+        athleteId: Long, catalog: List<Exercise>, unavailable: Set<Long>,
+        ratings: Map<Long, Int>, ongoing: Origin? = null,
     ): List<PendingVisit> {
         val delivered = DeliveredStrengthQueue.from(database.activityDao().getPlans(athleteId))
-        val favorites = exercises.getFavoriteIds(athleteId).toSet()
-        val excluded = exercises.getDislikedIds(athleteId).toSet() + unavailable
+        val favorites = ExercisePreferences.effectiveFavorites(exercises.getFavoriteIds(athleteId).toSet(), ratings)
+        val excluded = ExercisePreferences.effectiveDislikes(exercises.getDislikedIds(athleteId).toSet(), ratings) + unavailable
         val used = database.workoutSetDao().usedExerciseIds(athleteId)
         // The daily package key changes on refresh. An individual prescription keeps its UUID.
         val daily = delivered?.isDaily == true
@@ -97,14 +101,14 @@ class RollingWorkoutRepository(
         val taken = if (ongoing == null) completed else completed + ongoing
         val entries = if (delivered != null && daily) {
             val keys = taken.mapNotNullTo(mutableSetOf()) { it.dailyKey }
-            delivered.pendingVisits(catalog, favorites, excluded, used, keys).map { (id, visit) ->
+            delivered.pendingVisits(catalog, favorites, excluded, used, keys, ratings).map { (id, visit) ->
                 PendingVisit(Origin("daily/$id", 0, visit.title), visit)
             }
         } else {
             val filled = taken.filter { it.source == source }.mapTo(mutableSetOf()) { it.index }
             (0 until (delivered?.size ?: RollingStrengthPlan.size)).filterNot { it in filled }.mapNotNull { index ->
-                val visit = if (delivered != null) delivered.visit(index, catalog, favorites, excluded, used)
-                    else RollingStrengthPlan.visit(index, catalog, favorites, excluded, used) ?: return@mapNotNull null
+                val visit = if (delivered != null) delivered.visit(index, catalog, favorites, excluded, used, ratings)
+                    else RollingStrengthPlan.visit(index, catalog, favorites, excluded, used, ratings) ?: return@mapNotNull null
                 PendingVisit(Origin(source, index, visit.title), visit)
             }
         }

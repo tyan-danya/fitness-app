@@ -31,13 +31,15 @@ data class PickerUiState(
     val groups: List<Pair<String, List<Exercise>>> = emptyList(),
     val favoriteIds: Set<Long> = emptySet(),
     val onlyFavorites: Boolean = false,
+    val ownerId: Long? = null,
+    val ratings: Map<Long, Int> = emptyMap(),
     /** «Не нравится» участника: в каталоге такие упражнения идут последними в своей группе. */
     val dislikedIds: Set<Long> = emptySet(),
     /** Режим замены: похожие упражнения той же группы мышц, первыми — избранные и знакомые. */
     val similar: List<Exercise> = emptyList(),
 )
 
-private data class PickerFilters(val query: String, val equipment: String?, val onlyFavorites: Boolean)
+private data class PickerFilters(val query: String, val equipment: String?, val onlyFavorites: Boolean, val oneStar: Boolean)
 
 /** Состояние выбранного упражнения в открытой тренировке. */
 data class ReplaceTargets(
@@ -63,6 +65,7 @@ class ExercisePickerViewModel(
     private val equipment = MutableStateFlow<String?>(null)
 
     private val onlyFavorites = MutableStateFlow(false)
+    private val oneStar = MutableStateFlow(false)
 
     private val usedIds = MutableStateFlow<List<Long>>(emptyList())
 
@@ -78,7 +81,11 @@ class ExercisePickerViewModel(
     init {
         val fallbackOwner = exerciseRepository.currentAthleteId
         viewModelScope.launch {
-            val resolved = workoutId?.let { workoutRepository?.getWorkoutOnce(it)?.athleteId } ?: fallbackOwner
+            val resolved = if (workoutId == null) fallbackOwner else workoutRepository?.getWorkoutOnce(workoutId)?.athleteId
+            if (resolved == null) {
+                _error.value = "Тренировка не найдена. Откройте каталог ещё раз."
+                return@launch
+            }
             owner.value = resolved
             usedIds.value = exerciseRepository.usedExerciseIds(resolved)
             if (replaceExerciseId != null) try {
@@ -93,17 +100,23 @@ class ExercisePickerViewModel(
 
     private val favoriteIds = owner.filterNotNull().flatMapLatest { exerciseRepository.observeFavoriteIds(it) }
     private val dislikedIds = owner.filterNotNull().flatMapLatest { exerciseRepository.observeDislikedIds(it) }
+    private val ratings = owner.filterNotNull().flatMapLatest { exerciseRepository.observeRatings(it) }
     /** Уже стоящие в плане тренировки — заменой их не предлагаем. */
     private val plannedIds = workoutId?.takeIf { replaceExerciseId != null }?.let { id ->
         workoutRepository?.observePlan(id)?.map { plan -> plan.map { it.exercise.id }.toSet() }
     } ?: flowOf(emptySet())
-    private val marks = combine(favoriteIds, dislikedIds, plannedIds, _replaceTargets) { favorites, disliked, planned, targets ->
-        Marks(favorites, disliked, planned, targets.exercise)
+    private val marks = combine(favoriteIds, dislikedIds, plannedIds, _replaceTargets, ratings) { favorites, disliked, planned, targets, stars ->
+        Marks(favorites, disliked, planned, targets.exercise, stars)
     }
 
-    private data class Marks(val favorites: Set<Long>, val disliked: Set<Long>, val planned: Set<Long>, val replacing: Exercise?)
+    private data class Marks(
+        val favorites: Set<Long>, val disliked: Set<Long>, val planned: Set<Long>,
+        val replacing: Exercise?, val ratings: Map<Long, Int>,
+    )
 
-    private val filters = combine(query, equipment, onlyFavorites) { q, eq, only -> PickerFilters(q.trim(), eq, only) }
+    private val filters = combine(query, equipment, onlyFavorites, oneStar) { q, eq, only, star ->
+        PickerFilters(q.trim(), eq, only, star)
+    }
 
     private val availableCatalog = combine(exerciseRepository.observeExercises(),
         owner.filterNotNull().flatMapLatest { id -> settings?.observeUnavailableEquipmentExercises(id) ?: flowOf(emptySet()) }
@@ -124,8 +137,9 @@ class ExercisePickerViewModel(
             .filter { f.query.isEmpty() || it.name.contains(f.query, ignoreCase = true) }
             .filter(::matchesEquipment)
             .filter { !f.onlyFavorites || it.id in favorites }
+            .filter { !f.oneStar || m.ratings[it.id] == 1 }
 
-        val browsing = f.query.isEmpty() && !f.onlyFavorites
+        val browsing = f.query.isEmpty() && !f.onlyFavorites && !f.oneStar
         // Избранное — в порядке добавления; фильтр по виду оборудования действует и здесь.
         val favoriteList = if (browsing) favorites.mapNotNull { byId[it] }.filter(::matchesEquipment) else emptyList()
         // «Недавние» — пересечение использованных id с активным каталогом, без повторов избранного и нелюбимых.
@@ -149,7 +163,7 @@ class ExercisePickerViewModel(
             .map { (group, items) -> group to items.sortedBy { it.id in m.disliked } }
 
         PickerUiState(favorites = favoriteList, recent = recent, groups = groups, favoriteIds = favorites, onlyFavorites = f.onlyFavorites,
-            dislikedIds = m.disliked, similar = similar)
+            dislikedIds = m.disliked, similar = similar, ownerId = owner.value, ratings = m.ratings)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PickerUiState())
 
     fun setQuery(value: String) {
@@ -163,6 +177,21 @@ class ExercisePickerViewModel(
 
     fun setOnlyFavorites(value: Boolean) {
         onlyFavorites.value = value
+    }
+
+    fun setOneStar(value: Boolean) {
+        oneStar.value = value
+    }
+
+    fun setRating(exerciseId: Long, rating: Int?) {
+        val athleteId = owner.value ?: return
+        viewModelScope.launch {
+            try {
+                _error.value = null
+                exerciseRepository.setRating(exerciseId, rating, athleteId)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { _error.value = "Не удалось сохранить оценку. Попробуйте ещё раз." }
+        }
     }
 
     fun toggleFavorite(exerciseId: Long) {

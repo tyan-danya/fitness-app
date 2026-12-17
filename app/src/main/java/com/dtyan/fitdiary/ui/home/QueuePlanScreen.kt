@@ -1,5 +1,7 @@
 package com.dtyan.fitdiary.ui.home
 
+import com.dtyan.fitdiary.domain.prescribedLoad
+import com.dtyan.fitdiary.domain.guidanceAfterLoad
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -107,8 +109,9 @@ fun QueuePlanScreen(onOpenWorkout: (Long) -> Unit) = FitSectionScope(FitSection.
             }
             itemsIndexed(visits.orEmpty()) { index, visit ->
                 val current = activeQueued != null && index == 0
-                val first = if (current) activePlan.firstOrNull { it.completedAt == null && it.skippedAt == null }?.exercise
-                    else visit.items.firstOrNull()?.exercise
+                val activeItem = activePlan.firstOrNull { it.completedAt == null && it.skippedAt == null }
+                val first = if (current) activeItem?.exercise else visit.items.firstOrNull()?.exercise
+                val firstLoad = (if (current) activeItem?.note else visit.items.firstOrNull()?.note).prescribedLoad()
                 var expanded by rememberSaveable(index, visit.title) { mutableStateOf(false) }
                 FitCard(modifier = Modifier.testTag("queue-visit-$index")) {
                     Text(when {
@@ -119,6 +122,7 @@ fun QueuePlanScreen(onOpenWorkout: (Long) -> Unit) = FitSectionScope(FitSection.
                     Text(DailyStrengthDelivery.displayTitle(visit.title), style = MaterialTheme.typography.titleLarge)
                     if (first != null && !expanded) {
                         Text("Следующее упражнение · ${first.name}", style = MaterialTheme.typography.bodyMedium)
+                        firstLoad?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = sectionColors().accent) }
                     }
                     if (visit.items.isNotEmpty() || (current && activePlan.isNotEmpty())) {
                         FitButton(if (expanded) "Свернуть упражнения" else "Все упражнения", { expanded = !expanded },
@@ -163,13 +167,14 @@ private fun QueueExerciseRow(
         ExerciseGuideThumb(ExerciseGuides.forExercise(exercise), exercise.photoPath, size = 48.dp, displayName = exercise.name)
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(exercise.name, style = MaterialTheme.typography.titleSmall)
-            val goal = listOfNotNull(
+            val load = note.prescribedLoad()
+            val goal = if (load != null) listOfNotNull(load, status).joinToString(" · ") else listOfNotNull(
                 sets?.let { "$it ${Format.plural(it, "подход", "подхода", "подходов")}" },
                 reps?.let { "$it ${Format.plural(it, "повтор", "повтора", "повторов")}" },
                 status,
             ).joinToString(" · ")
             if (goal.isNotEmpty()) Text(goal, style = MaterialTheme.typography.labelMedium, color = sectionColors().accent)
-            if (!note.isNullOrBlank()) Text(note, style = MaterialTheme.typography.bodySmall)
+            note.guidanceAfterLoad()?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }

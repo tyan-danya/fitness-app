@@ -2,6 +2,8 @@
 
 package com.dtyan.fitdiary.ui.workout
 
+import com.dtyan.fitdiary.domain.prescribedLoad
+import com.dtyan.fitdiary.domain.guidanceAfterLoad
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -324,10 +326,13 @@ private fun ExerciseGroupCard(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(group.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (group.disliked) DislikedPill()
-                planTarget(group.targetSets, group.targetReps)?.let {
+                val load = group.note.prescribedLoad()
+                if (load != null) {
+                    Text(load, style = MaterialTheme.typography.labelLarge, color = sectionColors().accent)
+                } else planTarget(group.targetSets, group.targetReps)?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                group.note?.takeIf { it.isNotBlank() }?.let {
+                group.note.guidanceAfterLoad()?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(if (group.sets.isEmpty()) "Подходов пока нет" else

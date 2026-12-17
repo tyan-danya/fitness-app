@@ -52,6 +52,55 @@ class SettingsStoreTest {
         active.value = 1L
     }
 
+    @Test fun exerciseRatingsStayWithOwnerAndNotifySyncEvenWhenAnotherProfileIsActive() = runTest {
+        val store = SettingsStore(context, active)
+        val oldBackup = store.exportSafeSettings()
+        val observed = mutableListOf<Map<Long, Int>>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            store.observeExerciseRatings(1).collect { observed.add(it) }
+        }
+        active.value = 2L
+        val revision = store.exerciseRatingsRevision.value
+        store.setExerciseRating(1, 20, 2)
+        store.setExerciseRating(1, 20, 2)
+        assertThat(store.exerciseRatingsRevision.value).isEqualTo(revision + 1)
+        store.setExerciseRating(2, 20, 5)
+        store.setExerciseRating(1, 15, 4)
+        val backup = store.exportSafeSettings()
+        assertThat(Json.parseToJsonElement(backup).jsonObject["athlete.1.exerciseRatings"])
+            .isEqualTo(JsonPrimitive("15:4,20:2"))
+        assertThat(SettingsStore(context, active).exerciseRatings(2)).containsExactly(20L, 5)
+
+        store.setExerciseRating(1, 15, null)
+        store.setExerciseRating(1, 20, null)
+        assertThat(prefs.contains("athlete.1.exerciseRatings")).isFalse()
+        store.restoreSafeSettings(backup)
+        assertThat(store.exerciseRatings(1)).containsExactly(15L, 4, 20L, 2)
+        assertThat(store.exerciseRatings(2)).containsExactly(20L, 5)
+        store.restoreSafeSettings(oldBackup)
+        assertThat(store.exerciseRatings(2)).isEmpty()
+        assertThat(observed).containsExactly(emptyMap<Long, Int>(), mapOf(20L to 2), mapOf(20L to 2, 15L to 4),
+            mapOf(20L to 2), emptyMap<Long, Int>(), mapOf(15L to 4, 20L to 2), emptyMap<Long, Int>()).inOrder()
+    }
+
+    @Test fun invalidExerciseRatingsCannotChangeSettings() = runTest {
+        val store = SettingsStore(context, active)
+        store.setExerciseRating(2, 20, 3)
+        val before = prefs.all.toMap()
+        for ((owner, id, stars) in listOf(Triple(0L, 20L, 1), Triple(2L, -1L, 2), Triple(2L, 20L, 0), Triple(2L, 20L, 6))) {
+            assertThat(runCatching { store.setExerciseRating(owner, id, stars) }.isFailure).isTrue()
+        }
+        val valid = Json.parseToJsonElement(store.exportSafeSettings()).jsonObject
+        val malformed = listOf("", "0:1", "+1:2", "01:3", "1:0", "1:6", "1:05", "1:2,1:3", "1:2,", ",1:1",
+            "1: 2", "1:3:4", "9223372036854775808:5", "1".repeat(100_001))
+        for (value in malformed.map { JsonPrimitive(it) } + listOf(JsonNull, JsonPrimitive(4))) {
+            val invalid = buildJsonObject { valid.forEach { (k, v) -> put(k, v) }; put("athlete.2.exerciseRatings", value) }
+            assertThat(runCatching { store.restoreSafeSettings(invalid.toString()) }.isFailure).isTrue()
+        }
+        assertThat(prefs.all).isEqualTo(before)
+        assertThat(store.exerciseRatings(2)).containsExactly(20L, 3)
+    }
+
     @Test
     fun legacyPreferencesRemainWithOriginalProfileAndAreNeverInheritedByFriend() = runTest {
         prefs.edit()
@@ -259,6 +308,10 @@ class SettingsStoreTest {
             "athlete.0.pushUpDailyGoal" to JsonPrimitive(50),
             "athlete.9223372036854775808.pushUpDailyGoal" to JsonPrimitive(50),
             "pushUpDailyGoal" to JsonPrimitive(50),
+            "exerciseRatings" to JsonPrimitive("1:5"),
+            "athlete.0.exerciseRatings" to JsonPrimitive("1:5"),
+            "athlete.01.exerciseRatings" to JsonPrimitive("1:5"),
+            "athlete.9223372036854775808.exerciseRatings" to JsonPrimitive("1:5"),
             "athlete.1.trackedMeasurements" to JsonPrimitive("UNKNOWN_ZONE"),
             "diaryId" to JsonPrimitive("not-a-uuid"),
             "aiApiKey" to JsonPrimitive("untrusted-secret"),

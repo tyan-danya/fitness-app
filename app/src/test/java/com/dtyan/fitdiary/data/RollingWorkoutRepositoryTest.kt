@@ -89,6 +89,52 @@ class RollingWorkoutRepositoryTest {
         }
     }
 
+    @Test fun starsReorderStarterCandidatesForOwnerAndExcludeAliasesButLeaveActivePlanUntouched() = runTest {
+        val settings = SettingsStore(context)
+        rolling = RollingWorkoutRepository(db, settings)
+        val friend = db.athleteDao().insert(Athlete(name = "Друг"))
+        val original = next().first().items.first().exercise
+        val others = db.exerciseDao().getActiveOnce()
+        val bench = others.single { it.name == "Жим штанги лёжа" }
+        val dumbbell = others.single { it.name == "Жим гантелей лёжа" }
+        val copy = db.exerciseDao().insert(original.copy(id = 0, name = "Жим от груди в тренажере", isCustom = true))
+        coroutineScope {
+            val stream = rolling.observeUpcoming(1).produceIn(this)
+            val before = stream.receive()
+            settings.setExerciseRating(1, bench.id, 5)
+            assertThat(stream.receive().first().items.first().exercise.id).isEqualTo(bench.id)
+            assertThat(next(friend).first().items.first().exercise).isEqualTo(before.first().items.first().exercise)
+            stream.cancel()
+        }
+        settings.setExerciseRating(1, dumbbell.id, 4)
+        settings.setEquipmentUnavailable(1, bench.id, true)
+        assertThat(next().first().items.first().exercise).isEqualTo(dumbbell)
+        settings.setExerciseRating(1, copy, 1)
+        settings.setExerciseRating(1, dumbbell.id, 2)
+        assertThat(next().first().items.first().exercise).isEqualTo(dumbbell)
+        val active = rolling.start(listOf(1)).single()
+        settings.setExerciseRating(1, dumbbell.id, 1)
+        assertThat(next().first().items.first().exercise).isEqualTo(dumbbell)
+        assertThat(db.workoutDao().plannedExerciseIds(active.id)).contains(dumbbell.id)
+    }
+
+    @Test fun oneStarExcludesDeliveredExerciseAndSelectsBestEligibleReplacementWithoutOldLoad() = runTest {
+        val settings = SettingsStore(context)
+        rolling = RollingWorkoutRepository(db, settings)
+        val catalog = db.exerciseDao().getActiveOnce()
+        val bench = catalog.single { it.name == "Жим штанги лёжа" }
+        val dumbbell = catalog.single { it.name == "Жим гантелей лёжа" }
+        deliver("20261210", listOf("a0000000-0000-4000-8000-000000000009" to "Тест"), listOf(bench.name))
+        settings.setExerciseRating(1, dumbbell.id, 5)
+        assertThat(next().single().items.single().exercise).isEqualTo(bench)
+        settings.setExerciseRating(1, bench.id, 1)
+        val item = next().single().items.single()
+        assertThat(item.exercise).isEqualTo(dumbbell)
+        assertThat(item.note).isEqualTo("Замена для «${bench.name}».")
+        settings.setExerciseRating(1, bench.id, null)
+        assertThat(next().single().items.single().exercise).isEqualTo(bench)
+    }
+
     @Test fun racingStartsUseOneImmutableSnapshotAndQualifyingFinishAdvancesOnce() = runTest {
         val expected = next()
         val another = RollingWorkoutRepository(db)

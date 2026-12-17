@@ -13,6 +13,18 @@ class RollingStrengthPlanTest {
     private fun exercise(wanted: String) = catalog.single { key(it) == wanted }
     private val stations = listOf("triceps_pushdown", "machine_triceps_extension", "seated_dip_press")
 
+    @Test fun explicitTargetIsSeparateFromHistoryAndGuidance() {
+        val line = "Цель — 25 кг · 2×8"
+        val original = "В прошлый раз 30 кг × 5."
+        assertThat(original.prescribedLoad()).isNull()
+        assertThat(original.guidanceAfterLoad()).isEqualTo(original)
+        assertThat(line.guidanceAfterLoad()).isNull()
+        val note = "$line\r\n$original"
+        assertThat(note.prescribedLoad()).isEqualTo(line)
+        assertThat(note.guidanceAfterLoad()).isEqualTo(original)
+        assertThat("После допуска врача — свой вес".prescribedLoad()).isNotNull()
+    }
+
     @Test fun newProfileHasExactlyTwoDistinctStarterWorkoutsAndThenNoNextVisit() {
         assertThat(RollingStrengthPlan.size).isEqualTo(2)
         val visits = (0..1).map { requireNotNull(RollingStrengthPlan.visit(it, catalog)) }
